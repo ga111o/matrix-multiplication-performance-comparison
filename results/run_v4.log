@@ -1,0 +1,147 @@
+=== Device 0: NVIDIA GeForce RTX 3080, CC 8.6, 9.6 GB, 68 SMs ===
+
+=== Phase A: 13-point N sweep ===
+
+-- N = 4 --
+  [serial                ] N=4     runs= 20 mean=    0.0001 ms  std=   0.0000  med=    0.0001  GFLOPS=    2.42  rel_err=0.00e+00 eps=1.00e-04 PASS
+  [naive                 ] N=4     runs= 20 mean=    0.0030 ms  std=   0.0003  med=    0.0031  GFLOPS=    0.04  rel_err=1.09e-07 eps=1.00e-04 PASS
+  [tiled                 ] N=4     runs= 20 mean=    0.0035 ms  std=   0.0005  med=    0.0032  GFLOPS=    0.04  rel_err=1.09e-07 eps=1.00e-04 PASS
+
+-- N = 16 --
+  [serial                ] N=16    runs= 20 mean=    0.0017 ms  std=   0.0000  med=    0.0017  GFLOPS=    4.69  rel_err=0.00e+00 eps=1.00e-04 PASS
+  [naive                 ] N=16    runs= 20 mean=    0.0033 ms  std=   0.0004  med=    0.0031  GFLOPS=    2.45  rel_err=1.33e-07 eps=1.00e-04 PASS
+  [tiled                 ] N=16    runs= 20 mean=    0.0035 ms  std=   0.0004  med=    0.0036  GFLOPS=    2.31  rel_err=1.33e-07 eps=1.00e-04 PASS
+
+-- N = 64 --
+  [serial                ] N=64    runs= 20 mean=    0.1103 ms  std=   0.0035  med=    0.1108  GFLOPS=    4.75  rel_err=0.00e+00 eps=1.00e-04 PASS
+  [fp64-ref check       ] N=64   tiled vs FP64 max_rel_err = 2.594e-07
+  [naive                 ] N=64    runs= 20 mean=    0.0049 ms  std=   0.0005  med=    0.0050  GFLOPS=  107.72  rel_err=1.36e-07 eps=1.00e-04 PASS
+  [tiled                 ] N=64    runs= 20 mean=    0.0057 ms  std=   0.0016  med=    0.0051  GFLOPS=   92.59  rel_err=1.36e-07 eps=1.00e-04 PASS
+
+-- N = 128 --
+  [serial                ] N=128   runs= 20 mean=    1.8034 ms  std=   0.0630  med=    1.8014  GFLOPS=    2.33  rel_err=0.00e+00 eps=1.00e-04 PASS
+  [naive                 ] N=128   runs= 20 mean=    0.0068 ms  std=   0.0004  med=    0.0070  GFLOPS=  618.41  rel_err=1.70e-07 eps=1.00e-04 PASS
+  [tiled                 ] N=128   runs= 20 mean=    0.0079 ms  std=   0.0004  med=    0.0081  GFLOPS=  531.84  rel_err=1.70e-07 eps=1.00e-04 PASS
+
+-- N = 256 --
+  [serial                ] N=256   runs= 20 mean=   15.6656 ms  std=   0.0815  med=   15.6642  GFLOPS=    2.14  rel_err=0.00e+00 eps=1.00e-04 PASS
+  [fp64-ref check       ] N=256   tiled vs FP64 max_rel_err = 6.180e-07
+  [naive                 ] N=256   runs= 20 mean=    0.0242 ms  std=   0.0018  med=    0.0236  GFLOPS= 1387.92  rel_err=2.49e-07 eps=1.00e-04 PASS
+  [tiled                 ] N=256   runs= 20 mean=    0.0271 ms  std=   0.0004  med=    0.0274  GFLOPS= 1236.67  rel_err=2.49e-07 eps=1.00e-04 PASS
+
+-- N = 500 --
+  [serial                ] N=500   runs= 20 mean=   75.7537 ms  std=   0.6980  med=   75.5215  GFLOPS=    3.30  rel_err=0.00e+00 eps=1.00e-04 PASS
+  [naive                 ] N=500   runs= 20 mean=    0.1472 ms  std=   0.0010  med=    0.1473  GFLOPS= 1698.24  rel_err=3.20e-07 eps=1.00e-04 PASS
+  [tiled                 ] N=500   runs= 20 mean=    0.1758 ms  std=   0.0005  med=    0.1761  GFLOPS= 1422.03  rel_err=3.20e-07 eps=1.00e-04 PASS
+
+-- N = 512 --
+  [serial                ] N=512   runs= 20 mean=  165.0270 ms  std=   4.7753  med=  163.4229  GFLOPS=    1.63  rel_err=0.00e+00 eps=1.00e-04 PASS
+  [naive                 ] N=512   runs= 20 mean=    0.1558 ms  std=   0.0006  med=    0.1556  GFLOPS= 1722.91  rel_err=3.02e-07 eps=1.00e-04 PASS
+  [tiled                 ] N=512   runs= 20 mean=    0.1761 ms  std=   0.0005  med=    0.1761  GFLOPS= 1523.94  rel_err=3.02e-07 eps=1.00e-04 PASS
+
+-- N = 768 --
+  [serial                ] N=768   runs= 20 mean=  481.6868 ms  std=   3.9386  med=  480.7019  GFLOPS=    1.88  rel_err=0.00e+00 eps=1.00e-04 PASS
+  [naive                 ] N=768   runs= 20 mean=    0.4825 ms  std=   0.0005  med=    0.4823  GFLOPS= 1877.62  rel_err=2.71e-07 eps=1.00e-04 PASS
+  [tiled                 ] N=768   runs= 20 mean=    0.5479 ms  std=   0.0008  med=    0.5478  GFLOPS= 1653.39  rel_err=2.71e-07 eps=1.00e-04 PASS
+
+-- N = 1024 --
+  [serial                ] N=1024  runs= 20 mean= 3230.7664 ms  std=  50.3158  med= 3222.7936  GFLOPS=    0.66  rel_err=0.00e+00 eps=1.02e-04 PASS
+  [fp64-ref check       ] N=1024   tiled vs FP64 max_rel_err = 1.275e-06
+  [naive                 ] N=1024  runs= 20 mean=    1.4052 ms  std=   0.1962  med=    1.2913  GFLOPS= 1528.23  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [tiled                 ] N=1024  runs= 20 mean=    1.2904 ms  std=   0.0005  med=    1.2902  GFLOPS= 1664.15  rel_err=4.93e-07 eps=1.02e-04 PASS
+
+-- N = 1536 --
+  [serial                ] N=1536  runs= 15 mean= 6648.1159 ms  std=  48.0605  med= 6630.8029  GFLOPS=    1.09  rel_err=0.00e+00 eps=1.54e-04 PASS
+  [naive                 ] N=1536  runs= 20 mean=    4.0361 ms  std=   0.2819  med=    3.9347  GFLOPS= 1795.72  rel_err=3.79e-07 eps=1.54e-04 PASS
+  [tiled                 ] N=1536  runs= 20 mean=    4.2927 ms  std=   0.0012  med=    4.2926  GFLOPS= 1688.38  rel_err=3.79e-07 eps=1.54e-04 PASS
+
+-- N = 2048 --
+  [serial                ] N=2048  runs= 15 mean=39558.8752 ms  std=  60.6706  med=39558.5913  GFLOPS=    0.43  rel_err=0.00e+00 eps=2.05e-04 PASS
+  [naive                 ] N=2048  runs= 20 mean=    8.9897 ms  std=   0.0179  med=    8.9846  GFLOPS= 1911.07  rel_err=4.47e-07 eps=2.05e-04 PASS
+  [tiled                 ] N=2048  runs= 20 mean=    9.5712 ms  std=   0.1493  med=    9.6251  GFLOPS= 1794.96  rel_err=4.47e-07 eps=2.05e-04 PASS
+
+-- N = 3072 --
+  [serial                ] N=3072  runs= 15 mean=139506.9303 ms  std= 118.2250  med=139503.5837  GFLOPS=    0.42  rel_err=0.00e+00 eps=3.07e-04 PASS
+  [naive                 ] N=3072  runs= 20 mean=   30.2958 ms  std=   0.2406  med=   30.3205  GFLOPS= 1913.86  rel_err=4.68e-07 eps=3.07e-04 PASS
+  [tiled                 ] N=3072  runs= 20 mean=   32.6683 ms  std=   0.1172  med=   32.7020  GFLOPS= 1774.87  rel_err=4.68e-07 eps=3.07e-04 PASS
+
+-- N = 4096 --
+  [serial               ] N=4096  SKIPPED (would exceed time budget; see report)
+  [naive                 ] N=4096  runs= 20 mean=   72.4228 ms  std=   0.9381  med=   72.1929  GFLOPS= 1897.73  rel_err=0.00e+00 eps=4.10e-04 PASS
+  [tiled                 ] N=4096  runs= 20 mean=   78.2080 ms  std=   1.3228  med=   77.9899  GFLOPS= 1757.35  rel_err=0.00e+00 eps=4.10e-04 PASS
+
+=== Phase B: boundary-N correctness (TILE=16) ===
+  [tiled_T16_boundary    ] N=127   runs= 15 mean=    0.0074 ms  std=   0.0008  med=    0.0072  GFLOPS=  553.42  rel_err=1.80e-07 eps=1.00e-04 PASS
+  [tiled_T16_boundary    ] N=257   runs= 15 mean=    0.0314 ms  std=   0.0004  med=    0.0316  GFLOPS= 1080.65  rel_err=3.35e-07 eps=1.00e-04 PASS
+  [tiled_T16_boundary    ] N=513   runs= 15 mean=    0.1738 ms  std=   0.0005  med=    0.1739  GFLOPS= 1553.32  rel_err=3.27e-07 eps=1.00e-04 PASS
+  [tiled_T16_boundary    ] N=1023  runs= 15 mean=    1.1737 ms  std=   0.0004  med=    1.1735  GFLOPS= 1824.28  rel_err=3.50e-07 eps=1.02e-04 PASS
+  [tiled_T16_boundary    ] N=2047  runs= 15 mean=   10.1216 ms  std=   0.0121  med=   10.1304  GFLOPS= 1694.86  rel_err=4.99e-07 eps=2.05e-04 PASS
+
+=== Phase C: pageable vs pinned transfer ===
+  [transfer pageable    ] N=1024   H2D=0.510 ms  D2H=0.363 ms  kernel_mean=1.292 ms
+  [transfer pinned      ] N=1024   H2D=0.392 ms  D2H=0.162 ms  kernel_mean=1.293 ms
+  [transfer pageable    ] N=2048   H2D=2.272 ms  D2H=1.416 ms  kernel_mean=10.073 ms
+  [transfer pinned      ] N=2048   H2D=1.354 ms  D2H=0.626 ms  kernel_mean=9.645 ms
+
+=== Phase D/E: launch-config sensitivity (block × TILE) ===
+
+-- Sensitivity N = 512 --
+  [naive_b8x8            ] N=512   runs= 20 mean=    0.1685 ms  std=   0.0014  med=    0.1679  GFLOPS= 1592.90  rel_err=3.02e-07 eps=1.00e-04 PASS
+  [naive_b16x16          ] N=512   runs= 20 mean=    0.1418 ms  std=   0.0005  med=    0.1421  GFLOPS= 1892.95  rel_err=3.02e-07 eps=1.00e-04 PASS
+  [naive_b32x32          ] N=512   runs= 20 mean=    0.1391 ms  std=   0.0005  med=    0.1392  GFLOPS= 1929.61  rel_err=3.02e-07 eps=1.00e-04 PASS
+  [naive_b8x32           ] N=512   runs= 20 mean=    0.1809 ms  std=   0.0010  med=    0.1812  GFLOPS= 1483.63  rel_err=3.02e-07 eps=1.00e-04 PASS
+  [naive_b32x8           ] N=512   runs= 20 mean=    0.1410 ms  std=   0.0007  med=    0.1411  GFLOPS= 1903.91  rel_err=3.02e-07 eps=1.00e-04 PASS
+  [naive_b16x32          ] N=512   runs= 20 mean=    0.1398 ms  std=   0.0016  med=    0.1393  GFLOPS= 1920.07  rel_err=3.02e-07 eps=1.00e-04 PASS
+  [naive_b32x16          ] N=512   runs= 20 mean=    0.1395 ms  std=   0.0010  med=    0.1393  GFLOPS= 1923.99  rel_err=3.02e-07 eps=1.00e-04 PASS
+  [naive_b4x64           ] N=512   runs= 20 mean=    0.3142 ms  std=   0.0014  med=    0.3134  GFLOPS=  854.48  rel_err=3.02e-07 eps=1.00e-04 PASS
+  [naive_b64x4           ] N=512   runs= 20 mean=    0.1402 ms  std=   0.0004  med=    0.1402  GFLOPS= 1914.99  rel_err=3.02e-07 eps=1.00e-04 PASS
+  [tiled_T6              ] N=512   runs= 20 mean=    0.3874 ms  std=   0.0006  med=    0.3871  GFLOPS=  692.87  rel_err=3.02e-07 eps=1.00e-04 PASS
+  [tiled_T8              ] N=512   runs= 20 mean=    0.1837 ms  std=   0.0006  med=    0.1838  GFLOPS= 1461.21  rel_err=3.02e-07 eps=1.00e-04 PASS
+  [tiled_T12             ] N=512   runs= 20 mean=    0.1857 ms  std=   0.0004  med=    0.1856  GFLOPS= 1445.17  rel_err=3.02e-07 eps=1.00e-04 PASS
+  [tiled_T16             ] N=512   runs= 20 mean=    0.1605 ms  std=   0.0005  med=    0.1607  GFLOPS= 1672.42  rel_err=3.02e-07 eps=1.00e-04 PASS
+  [tiled_T20             ] N=512   runs= 20 mean=    0.1670 ms  std=   0.0004  med=    0.1669  GFLOPS= 1607.77  rel_err=3.02e-07 eps=1.00e-04 PASS
+  [tiled_T24             ] N=512   runs= 20 mean=    0.1828 ms  std=   0.0012  med=    0.1823  GFLOPS= 1468.66  rel_err=3.02e-07 eps=1.00e-04 PASS
+  [tiled_T28             ] N=512   runs= 20 mean=    0.2085 ms  std=   0.0005  med=    0.2086  GFLOPS= 1287.73  rel_err=3.02e-07 eps=1.00e-04 PASS
+  [tiled_T32             ] N=512   runs= 20 mean=    0.1635 ms  std=   0.0004  med=    0.1637  GFLOPS= 1641.88  rel_err=3.02e-07 eps=1.00e-04 PASS
+
+-- Sensitivity N = 1024 --
+  [naive_b8x8            ] N=1024  runs= 20 mean=    1.4061 ms  std=   0.0024  med=    1.4054  GFLOPS= 1527.28  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [naive_b16x16          ] N=1024  runs= 20 mean=    1.1416 ms  std=   0.0010  med=    1.1415  GFLOPS= 1881.06  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [naive_b32x32          ] N=1024  runs= 20 mean=    1.1902 ms  std=   0.0004  med=    1.1899  GFLOPS= 1804.30  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [naive_b8x32           ] N=1024  runs= 20 mean=    1.3147 ms  std=   0.0031  med=    1.3141  GFLOPS= 1633.40  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [naive_b32x8           ] N=1024  runs= 20 mean=    1.0273 ms  std=   0.0008  med=    1.0271  GFLOPS= 2090.42  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [naive_b16x32          ] N=1024  runs= 20 mean=    1.0571 ms  std=   0.0076  med=    1.0520  GFLOPS= 2031.54  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [naive_b32x16          ] N=1024  runs= 20 mean=    1.0514 ms  std=   0.0070  med=    1.0473  GFLOPS= 2042.55  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [naive_b4x64           ] N=1024  runs= 20 mean=    2.3363 ms  std=   0.0029  med=    2.3365  GFLOPS=  919.18  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [naive_b64x4           ] N=1024  runs= 20 mean=    1.0284 ms  std=   0.0049  med=    1.0260  GFLOPS= 2088.22  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [tiled_T6              ] N=1024  runs= 20 mean=    3.0138 ms  std=   0.0354  med=    2.9860  GFLOPS=  712.55  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [tiled_T8              ] N=1024  runs= 20 mean=    1.3886 ms  std=   0.0169  med=    1.3813  GFLOPS= 1546.50  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [tiled_T12             ] N=1024  runs= 20 mean=    1.4001 ms  std=   0.0123  med=    1.3937  GFLOPS= 1533.85  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [tiled_T16             ] N=1024  runs= 20 mean=    1.1754 ms  std=   0.0041  med=    1.1733  GFLOPS= 1827.02  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [tiled_T20             ] N=1024  runs= 20 mean=    1.2796 ms  std=   0.0044  med=    1.2793  GFLOPS= 1678.27  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [tiled_T24             ] N=1024  runs= 20 mean=    1.2147 ms  std=   0.0037  med=    1.2165  GFLOPS= 1767.85  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [tiled_T28             ] N=1024  runs= 20 mean=    1.3978 ms  std=   0.0021  med=    1.3977  GFLOPS= 1536.38  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [tiled_T32             ] N=1024  runs= 20 mean=    1.2682 ms  std=   0.0006  med=    1.2681  GFLOPS= 1693.31  rel_err=4.93e-07 eps=1.02e-04 PASS
+
+=== Phase F: kernel ablations (N=1024) ===
+  [tiled_padded_T32      ] N=1024  runs= 20 mean=    1.4153 ms  std=   0.0008  med=    1.4152  GFLOPS= 1517.34  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [tiled_base_T32        ] N=1024  runs= 20 mean=    1.4045 ms  std=   0.0013  med=    1.4039  GFLOPS= 1529.01  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [tiled_no_restrict_T16 ] N=1024  runs= 20 mean=    1.2926 ms  std=   0.0008  med=    1.2923  GFLOPS= 1661.40  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [tiled_no_unroll_T16   ] N=1024  runs= 20 mean=    1.2997 ms  std=   0.0008  med=    1.2995  GFLOPS= 1652.24  rel_err=4.93e-07 eps=1.02e-04 PASS
+  [naive_bad_coalesce    ] N=1024  runs= 20 mean=    4.5130 ms  std=   0.1976  med=    4.3889  GFLOPS=  475.84  rel_err=4.93e-07 eps=1.02e-04 PASS
+
+=== Phase G: CPU loop-order baselines ===
+  [cpu_ijk               ] N=256   runs= 15 mean=   15.5971 ms  std=   0.1059  med=   15.5670  GFLOPS=    2.15  rel_err=0.00e+00 eps=1.00e-04 PASS
+  [cpu_ikj               ] N=256   runs= 15 mean=    1.2308 ms  std=   0.0632  med=    1.2104  GFLOPS=   27.26  rel_err=0.00e+00 eps=1.00e-04 PASS
+  [cpu_jki               ] N=256   runs= 15 mean=   36.6856 ms  std=   1.6386  med=   37.1012  GFLOPS=    0.91  rel_err=0.00e+00 eps=1.00e-04 PASS
+  [cpu_blocked64         ] N=256   runs= 15 mean=    1.7736 ms  std=   0.2170  med=    1.6797  GFLOPS=   18.92  rel_err=0.00e+00 eps=1.00e-04 PASS
+  [cpu_ijk               ] N=1024  runs= 15 mean= 3240.8646 ms  std=  20.7028  med= 3237.4622  GFLOPS=    0.66  rel_err=0.00e+00 eps=1.02e-04 PASS
+  [cpu_ikj               ] N=1024  runs= 15 mean=   94.8446 ms  std=   6.3573  med=   95.2045  GFLOPS=   22.64  rel_err=0.00e+00 eps=1.02e-04 PASS
+  [cpu_jki               ] N=1024  runs= 15 mean= 8415.4650 ms  std=  13.5025  med= 8413.1660  GFLOPS=    0.26  rel_err=0.00e+00 eps=1.02e-04 PASS
+  [cpu_blocked64         ] N=1024  runs= 15 mean=  187.3639 ms  std=   7.3294  med=  185.8363  GFLOPS=   11.46  rel_err=0.00e+00 eps=1.02e-04 PASS
+
+=== Phase H: D2D bandwidth ===
+  [bw_d2d               ] buffer=256 MB  D2D bw = 637.21 ± 0.84 GB/s (median 637.44, IQR 0.88, n=20)
+
+All experiments finished. Results saved to results/results.csv
+MATMUL_DONE rc=0

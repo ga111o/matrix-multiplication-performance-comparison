@@ -1,0 +1,797 @@
+\documentclass[11pt,a4paper]{article}
+
+% --- Korean (XeLaTeX/LuaLaTeX with kotex) ---
+\usepackage{kotex}
+
+% --- Layout & basic packages ---
+\usepackage[a4paper,margin=22mm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{siunitx}
+\usepackage{hyperref}
+\usepackage{seqsplit}
+
+% --- Hyperref settings ---
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black,
+  citecolor=black,
+  urlcolor=blue!60!black,
+}
+
+% --- Listings (code) ---
+\definecolor{codegray}{rgb}{0.95,0.95,0.95}
+\definecolor{codekw}{rgb}{0.12,0.30,0.65}
+\definecolor{codecm}{rgb}{0.35,0.50,0.35}
+\definecolor{codestr}{rgb}{0.60,0.20,0.20}
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  backgroundcolor=\color{codegray},
+  keywordstyle=\color{codekw}\bfseries,
+  commentstyle=\color{codecm}\itshape,
+  stringstyle=\color{codestr},
+  breaklines=true,
+  showstringspaces=false,
+  frame=single,
+  framerule=0pt,
+  xleftmargin=4pt,
+  xrightmargin=4pt,
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=6pt,
+  captionpos=b,
+}
+\lstdefinelanguage{CUDA}[]{C++}{
+  morekeywords={__global__,__device__,__host__,__shared__,__restrict__,
+                __syncthreads,extern,blockIdx,blockDim,threadIdx,gridDim,
+                dim3,cudaEvent_t,cudaMalloc,cudaFree,cudaMemcpy,
+                cudaDeviceSynchronize,cudaEventRecord,cudaEventCreate,
+                cudaEventSynchronize,cudaEventElapsedTime,cudaMallocHost,
+                cudaOccupancyMaxActiveBlocksPerMultiprocessor}
+}
+
+% --- Caption styling ---
+\captionsetup{font=small,labelfont=bf,skip=4pt}
+
+% --- Absorb minor overfull in justified prose (long \texttt tokens) ---
+\setlength{\emergencystretch}{3em}
+
+\title{Matrix Multiplication Performance Comparison \(Serial vs. Naive vs. Tiled\)}
+\author{2024404060 강민혁}
+
+\begin{document}
+\maketitle
+
+%==========================================================
+\section{Experimental Environment}
+%==========================================================
+
+\subsection{Hardware} 
+
+\begin{table}[H]
+\centering
+\caption{하드웨어 사양}
+\label{tab:env}
+\small
+\begin{tabular}{ll}
+\toprule
+\textbf{항목} & \textbf{값} \\
+\midrule
+GPU                 & NVIDIA GeForce RTX 3080 (GA102, Ampere) \\
+VRAM                & 10240 MiB (10\,GiB GDDR6X, 320-bit) \\
+Compute Capability  & 8.6 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{GPU Architecture \& Memory Hierarchy}
+
+RTX 3080은 Ampere 세대 GA102 다이를 기반으로 하며, 68개의 SM, SM당 128개씩 총 8{,}704개의 FP32 CUDA core를 배치한 구조를 가진다~\cite{nvidia-ampere-ga102}. Compute Capability 8.6에서는 warp 크기 32, 블록당 최대 1{,}024 스레드, SM당 최대 1{,}536 스레드 / 16 블록 / 65{,}536개 32-bit register가 허용되며, FP32 이론 피크는 약 29.8\,TFLOPS이다~\cite{cuda-prog-guide,rtx3080-spec}. 
+
+\begin{table}[H]
+\centering
+\caption{NVIDIA GeForce RTX 3080 (GA102, Ampere, Compute Capability 8.6) 메모리 계층~\cite{nvidia-ampere-ga102,cuda-prog-guide}.}
+\label{tab:gpumem}
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}l l l p{5.2cm}@{}}
+\toprule
+계층 & 용량 & 공유 범위 & 비고 \\
+\midrule
+Registers         & 256\,KiB / SM  & 스레드 전용              & 65{,}536 $\times$ 32-bit; register 압박이 점유율 상한 요인 \\
+L1 / Shared (통합) & 128\,KiB / SM  & SM 내 (shared는 블록 단위) & shared $\leq$ 100\,KiB/SM, 블록당 opt-in $\leq$ 99\,KiB \\
+L2 cache          & 5\,MiB         & GPU 전체 공유            & 전 SM 공유, non-inclusive \\
+Global (VRAM)     & 10\,GiB GDDR6X & GPU 전체                & 320-bit, paper spec BW $\approx$ 760\,GB/s~\cite{rtx3080-spec} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+table~\ref{tab:gpumem}에서 GPU 전체가 공유하는 5\,MiB의 L2 캐시는 본 과제에서 Naive 커널의 동작 특성을 해석하는 데 주요한 역할을 한다. $N=1024$의 FP32 행렬 하나는 $1024^2 \times 4\,\mathrm{B} = 4\,$MiB로 L2 용량에 거의 들어맞으며, 그 결과 Naive 커널이 수행하는 반복적 행 $\cdot$ 열 재접근의 대부분은 글로벌 메모리가 아닌 L2에서 처리가 될 수 있다. 
+
+GPU의 occupancy은 커널의 launch 구성과 SM당 하드웨어 자원 한계의 상호작용에 따라 동적으로 결정된다. 이는 단순히 펌웨어 설정만으로 논리 스레드 수가 고정되는 CPU의 Hyper-threading(혹은 SMT)과는 본질적인 차이를 보인다. SM당 65,536개의 레지스터, 1,536개의 스레드, 16개의 블록 및 128,KiB의 통합 L1/Shared 메모리 용량 등은 특정 launch 구성이 동시에 상주할 수 있는지를 제한하는 요소로 작용한다. 특히 TILE 크기를 키울수록 블록당 Shared 메모리 사용량($2 \times \mathrm{TILE}^2 \times 4\,\mathrm{B}$)이 증가하기에, 결과적으로 SM당 상주 가능한 블록 수는 감소하게 된다. ~\cite{volkov-occupancy}
+
+\subsection{Software}
+
+\begin{table}[H]
+\centering
+\caption{소프트웨어 / 툴체인 환경}
+\label{tab:sw}
+\small
+\begin{tabular}{ll}
+\toprule
+\textbf{항목} & \textbf{값} \\
+\midrule
+OS                  & Arch Linux (kernel 7.0.10-arch1-1) \\
+NVIDIA Driver       & 595.71.05 \\
+CUDA Toolkit        & 13.2 (\texttt{V13.2.78}, 2026-03-19 build) \\
+호스트 컴파일러     & gcc 16.1.1 \\
+컴파일 옵션         & \texttt{nvcc -O3 -std=c++17 -arch=native} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+%==========================================================
+\section{Experimental Design}
+%==========================================================
+
+본 과제의 목적은 동일한 정의식 $C_{ij} = \sum_{k} A_{ik} B_{kj}$ ($A, B, C \in \mathbb{R}^{N\times N}$, FP32)를 Serial(CPU), Naive CUDA, Tiled CUDA의 세 가지로 구현하고, 각 구현에서 성능에 미치는 영향을 정량화하고, 분석하는 것이다.. 분석 대상은 문제 크기에 대한 확장성, GPU와 CPU의 성능 교차점, 공유 메모리 타일링이 제공하는 이득, Serial 대비 가속비, 그리고 블록 및 타일 크기에 대한 launch 구성 민감도로 다섯 가지다. 이 요인들은 서로 영향을 끼칠 수 있다고 판단하여 독립 변인을 엄격히 제어하여 실험을 수행하였다.
+
+이를 위해 측정 범위를 과제의 최소 요구사항인 행렬 크기 5에서 13개로 확장하였다. 여기에 더하여 타일 크기의 배수가 아닌 8개의 $N$ 값으로 경계 처리의 정확성을 독립적으로 검증하고, 9종의 비정사각 블록 구성과 8종의 타일 크기로 launch 구성 민감도를 측정하였으며, 4종의 커널 ablation study, pinned/pageable 전송 비교, FP64 reference 대조를 독립적으로 수행하여 구현의 신뢰성을 높이고자 하였다.
+
+\subsection{Implementation}
+
+\subsubsection{Serial CPU}
+
+Serial 구현은 일반적인 삼중 반복문(ijk순서)을 기준으로 하였다. 단일 스레드 성능에서 메모리 접근 순서가 차지하는 비중을 분리하기 위해, 캐시 친화적인 \emph{ikj}, 최악인 \emph{jki}, 그리고 64-원소 블록 단위 cache-blocking 변형을 함께 구현하여 동일한 입력에서 측정하였다(table~\ref{tab:cpuvar}). 동일한 알고리즘이라도 접근 순서에 따라 성능 차이가 발생함을 정량화한다. 다만 모든 가속비의 기준이 되는 메인 측정(table~\ref{tab:time})에서는 단순 \emph{ijk}만을 사용하였다.
+
+\begin{lstlisting}[language=C++,caption={ijk Serial Implementation}]
+void matmul_serial_ijk(const float* A, const float* B, float* C, int N) {
+    for (int i = 0; i < N; ++i) {
+        for (int j = 0; j < N; ++j) {
+            float sum = 0.0f;
+            for (int k = 0; k < N; ++k) {
+                sum += A[i * N + k] * B[k * N + j];
+            }
+            C[i * N + j] = sum;
+        }
+    }
+}
+\end{lstlisting}
+
+\subsubsection{Naive CUDA 커널}
+
+Naive 커널은 한 스레드가 출력 행렬의 한 원소를 계산하며, 모든 피연산자를 전역 메모리에서 직접 읽는다. 행렬 크기가 블록 크기의 배수가 아닌 경우를 처리할 수 있도록 하였다. coalescing의 효과를 분리하기 위한 대조군으로, 행과 열 인덱스를 교환하여 워프 정렬을 맞추지 않은 경우도 함께 구현 및 분석하였다.
+
+\begin{lstlisting}[language=CUDA,caption={Naive CUDA Kernel}]
+__global__ void matmul_naive(const float* __restrict__ A,
+                             const float* __restrict__ B,
+                             float* __restrict__ C, int N) {
+    int row = blockIdx.y * blockDim.y + threadIdx.y;
+    int col = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row < N && col < N) {
+        float sum = 0.0f;
+        for (int k = 0; k < N; ++k) {
+            sum += A[row * N + k] * B[k * N + col];
+        }
+        C[row * N + col] = sum;
+    }
+}
+\end{lstlisting}
+
+\subsubsection{Tiled CUDA 커널}
+
+Tiling은 전역 메모리 대역폭이 연산 처리량을 제약하는 병목을 완화하기 위해 공유 메모리 계층을 적극적으로 활용한다. 두 입력 행렬을 tile 블록 단위로 분할하여 공유 메모리에 적재한 뒤 블록 내부에서 반복적으로 참조함으로써, 동일한 데이터에 대한 전역 메모리 접근 횟수를 블록 크기에 비례하여 감소시키고 데이터의 재사용성을 극대화한다. 행렬의 차원이 블록 크기로 정확히 나누어떨어지지 않을 때 발생하는 경계 영역은 부족한 원소를 zero-padding으로 처리하였으며, 이를 통해 thread divergence를 유발하는 conditional branch를 연산 루프에서 제거하였다.
+
+Tiling을 구성하는 개별 최적화 요소가 전체 성능에 기여하는 정도를 분리하여 측정하기 위해, 각 요소를 선택적으로 제거한 변형들을 함께 평가하였다. 이때, 공유 메모리 배열의 행 길이에 여분의 열을 더해 연속한 스레드가 서로 다른 메모리 뱅크에 접근하도록 함으로써 뱅크 충돌을 해소하는 효과, 입력 배열이 서로 겹치지 않는다는 별칭 부재 정보를 컴파일러에 제공했을 때 발생하는 메모리 접근 최적화의 효과, 내부 누적 루프를 정적으로 펼쳐 명령어 수준 병렬성을 확보했을 때의 효과를 각각 대상으로 한다. 
+
+\begin{lstlisting}[language=CUDA,caption={Tiled CUDA Kernel}]
+__global__ void matmul_tiled(const float* __restrict__ A,
+                             const float* __restrict__ B,
+                             float* __restrict__ C, int N, int TILE) {
+    extern __shared__ float smem[];
+    float* As = smem;
+    float* Bs = smem + TILE * TILE;
+
+    int tx = threadIdx.x, ty = threadIdx.y;
+    int row = blockIdx.y * TILE + ty;
+    int col = blockIdx.x * TILE + tx;
+
+    float acc = 0.0f;
+    int num_tiles = (N + TILE - 1) / TILE;
+    for (int t = 0; t < num_tiles; ++t) {
+        int a_col = t * TILE + tx;
+        int b_row = t * TILE + ty;
+        As[ty * TILE + tx] = (row < N && a_col < N) ? A[row * N + a_col] : 0.0f;
+        Bs[ty * TILE + tx] = (b_row < N && col < N) ? B[b_row * N + col] : 0.0f;
+        __syncthreads();
+        #pragma unroll
+        for (int k = 0; k < TILE; ++k)
+            acc += As[ty * TILE + k] * Bs[k * TILE + tx];
+        __syncthreads();
+    }
+    if (row < N && col < N) C[row * N + col] = acc;
+}
+// host launch: size_t shmem = 2 * TILE * TILE * sizeof(float);
+//              matmul_tiled<<<grid, block, shmem>>>(...);
+\end{lstlisting}
+
+\subsection{측정 절차}
+
+모든 측정에서, 입력 행렬은 고정 시드로 설정한 메르센 트위스터 난수생성기로 $[-1, 1]$ 균등 분포에서 초기화하며, 모든 구현과 모든 반복에서 동일한 시드를 사용하였다.
+
+GPU 커널 시간은 CUDA event로 측정한다. warm-up 커널을 1회 선행한 뒤 21회를 측정하여 첫 측정을 제외한 20회를 평균하되, 개별 실행 샘플을 전수 기록한 후 Rosner's Generalized ESD(GESD) 검정으로 이상치를 판정한다. 검정은 유의수준 $\alpha=0.05$, 탐색할 최대 이상치 개수 $r=\max(1,\lfloor 0.3n\rfloor)$로 설정하여 수행하며, 이상치를 제거한 평균을 원본 평균과 함께 기술하였다. 표본 크기가 7 미만인 표본은 GESD도 생략한다. CPU 시간은 C++ steady clock으로 측정하며, 초 단위 단일 실행의 분산을 줄이기 위해 반복 횟수를 최소 15회로 하였다. loop-order ablation(table~\ref{tab:cpuvar})의 모든 변형 또한 15회 반복한다.
+
+정확성은 Serial 결과를 기준으로 검증한다. 허용 오차는 누적 길이에 비례하도록 $\varepsilon = \max(10^{-4},\, N\cdot 10^{-7})$로 $N$에 스케일하며, FP32 누적 오차 자체를 평가하기 위해 $N\in\{64, 256, 1024\}$에서는 FP64 reference와의 상대오차도 기술하였다.
+
+호스트--디바이스 전송은 커널과 분리된 CUDA event 구간에서 H2D와 D2H를 각각 16회 측정(첫 측정 제거 후 15회 평균)하고 그 분포까지 기록하며, $N\in\{1024, 2048\}$에서는 pinned 호스트 메모리 전송과 비교한다. 모든 block, TILE 구성의 점유율은 CUDA 점유율 계산 API로 확인하였다~\cite{cuda-prog-guide,cuda-best-practices}. Roofline 분석의 대역폭 축에 사용할 device-to-device 대역폭은 256\,MB 버퍼를 복사마다 개별 CUDA event로 21회 측정(첫 측정 제거)하여 per-copy GB/s 분포(mean$\pm$std, IQR)로 구하고, 그 평균을 Roofline의 메모리 경계 기울기로 사용한다.
+
+%==========================================================
+\section{Results}
+%==========================================================
+
+\subsection{평균 실행 시간}
+
+\begin{table}[H]
+\centering
+\caption{평균 실행 시간 (ms, mean $\pm$ std). Serial \emph{ijk}, Naive (block 16$\times$16), Tiled (TILE 16). GPU는 20회 평균(첫 측정 제거), Serial은 N$\leq$1024:20회 / 1536\,$\cdot$\,2048\,$\cdot$\,3072:15회.}
+\label{tab:time}
+\small
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{rrrr}
+\toprule
+$N$ & Serial \emph{ijk} & Naive (16$\times$16) & Tiled (TILE 16) \\
+\midrule
+    4 & $0.000126 \pm 0.000033$  & $0.003090 \pm 0.000259$ & $0.003302 \pm 0.000404$ \\
+   16 & $0.001754 \pm 0.000068$  & $0.003630 \pm 0.000565$ & $0.003566 \pm 0.000450$ \\
+   64 & $0.10800  \pm 0.0016$    & $0.005058 \pm 0.000645$ & $0.005379 \pm 0.000406$ \\
+  128 & $1.7927   \pm 0.0842$    & $0.006885 \pm 0.000924$ & $0.008021 \pm 0.000489$ \\
+  256 & $15.6010  \pm 0.9002$    & $0.02397 \pm 0.0005$ & $0.02703 \pm 0.0005$ \\
+  500 & $77.2835  \pm 3.0319$    & $0.14706 \pm 0.0005$ & $0.17581 \pm 0.0005$ \\
+  512 & $172.31   \pm 0.36$      & $0.15578 \pm 0.0006$ & $0.17620 \pm 0.0003$ \\
+  768 & $471.02   \pm 3.67$      & $0.48265 \pm 0.0009$ & $0.54807 \pm 0.0003$ \\
+ 1024 & $3531.14  \pm 76.93$     & $1.5586 \pm 0.2068$ & $1.2908 \pm 0.0019$ \\
+ 1536 & $6516.12  \pm 58.75$     & $3.9527 \pm 0.2146$ & $4.2940 \pm 0.0027$ \\
+ 2048 & $41672.20 \pm 87.41$\,$^{*}$ & $9.0075 \pm 0.0318$ & $9.6088 \pm 0.1561$ \\
+ 3072 & $141932.00 \pm 115.60$\,$^{*}$ & $30.4563 \pm 0.1483$ & $32.8989 \pm 0.1218$ \\
+ 4096 & --                       & $72.5979 \pm 1.1460$ & $78.3566 \pm 0.8273$ \\
+\bottomrule
+\end{tabular}\\[2pt]
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.82\linewidth]{figs/chart1_time_vs_N.png}
+\caption{평균 실행 시간 vs.\ $N$ (log-log) — 13개 측정점. 회귀로 추정한 기울기는 Serial $\approx 3.23$, Naive $\approx 1.56$, Tiled $\approx 1.56$ (전체 N 범위). Naive/Tiled의 기울기가 cubic에 미달하는 이유는 작은 $N$에서 launch / 점유율 오버헤드가 시간을 평탄화시키기 때문이다. $N \geq 256$ 만 fit하면 두 GPU 모두 약 $2.9$ 에 근접하며, $N \geq 1024$ 영역에서는 더욱 $3$ 에 가까워진다.}
+\label{fig:chart1}
+\end{figure}
+
+이때, 세 구현에서 확장에 따른 차이를 확인할 수 있다. 작은 $N$ 구간에서 Naive/Tiled 곡선이 거의 평탄한 것은 커널 launch 와 점유율 오버헤드가 cubic 연산량을 압도하는 launch-bound 영역이기 때문이다. 이때, $N$ 이 커질수록 두 곡선이 cubic 기울기와 유사해지는 것을 확인할 수 있다.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.82\linewidth]{figs/chart2_gflops.png}
+\caption{13개 N에서 측정된 GFLOPS. Naive 최대치 약 1907 GFLOPS ($N=2048$), Tiled 최대치 약 1788 GFLOPS ($N=2048$). RTX 3080 의 FP32 이론 피크 $\approx$ 29.8 TFLOPS~\cite{rtx3080-spec} 대비 약 6\% 수준 (텐서코어 미사용). $N \geq 256$ 부터 두 GPU 구현 모두 약 1500--2000 GFLOPS 의 안정적 plateau 에 진입한다.}
+\label{fig:chart2}
+\end{figure}
+
+같은 측정을 처리량으로 환산하면 시간 곡선에서는 않던, matrix size에 따른 성능 한계를 확인할 수 있다. $N \geq 256$ 부터 Naive/Tiled 모두 약 1500--2000 GFLOPS 의 plateau 에 진입하며, Naive 의 최대치는 $N=2048$ 에서 약 1907 GFLOPS 다. 이는 RTX 3080 의 FP32 이론 피크 $\approx$ 29.8 TFLOPS~\cite{rtx3080-spec} 의 약 6\% 에 불과한데, 이 큰 격차(텐서코어 미사용 및 정의식 단순 구현)가 과제 요구사항에 없었음에도 Roofline 분석과 \S V 의 최적화(register tiling $\cdot$ Tensor Core)를 수행한 동기이다.
+
+
+\subsection{연산 정확성 검증}
+
+\begin{table}[H]
+\centering
+\caption{행렬 크기($N$)에 따른 GPU 커널(Naive, Tiled)의 연산 정확성 검증 결과. Serial 결과를 기준으로 측정한 최대 상대 오차가 허용 오차 이내인지 확인하였다. Naive와 Tiled 커널의 상대 오차는 동일하게 나타나 단일 열에 통합 표기하였다. 또한 특정 $N$ 값에 대해서는 FP64 참조 모델과의 상대 오차를 추가로 비교하였다.}
+\label{tab:acc}
+\small
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{rlrrrc}
+\toprule
+\multicolumn{1}{c}{$N$} & 테스트 조건 & \multicolumn{1}{c}{최대 상대 오차 (vs. Serial)} & \multicolumn{1}{c}{허용 오차($\varepsilon$)} & \multicolumn{1}{c}{상대 오차 (vs. FP64)} & 결과 \\
+\midrule
+    4 & 정규 (배수) & $1.09\times10^{-7}$ & $1.00\times10^{-4}$ & -- \hspace{2em} & PASS \\
+   16 & 정규 (배수) & $1.33\times10^{-7}$ & $1.00\times10^{-4}$ & -- \hspace{2em} & PASS \\
+   64 & 정규 (배수) & $1.36\times10^{-7}$ & $1.00\times10^{-4}$ & $2.59\times10^{-7}$ & PASS \\
+  128 & 정규 (배수) & $1.70\times10^{-7}$ & $1.00\times10^{-4}$ & -- \hspace{2em} & PASS \\
+  256 & 정규 (배수) & $2.49\times10^{-7}$ & $1.00\times10^{-4}$ & $6.18\times10^{-7}$ & PASS \\
+  500 & 경계 (비배수) & $3.20\times10^{-7}$ & $1.00\times10^{-4}$ & -- \hspace{2em} & PASS \\
+  512 & 정규 (배수) & $3.02\times10^{-7}$ & $1.00\times10^{-4}$ & -- \hspace{2em} & PASS \\
+  768 & 정규 (배수) & $2.71\times10^{-7}$ & $1.00\times10^{-4}$ & -- \hspace{2em} & PASS \\
+ 1024 & 정규 (배수) & $4.93\times10^{-7}$ & $1.02\times10^{-4}$ & $1.28\times10^{-6}$ & PASS \\
+ 1536 & 정규 (배수) & $3.79\times10^{-7}$ & $1.54\times10^{-4}$ & -- \hspace{2em} & PASS \\
+ 2048 & 정규 (배수) & $4.47\times10^{-7}$ & $2.05\times10^{-4}$ & -- \hspace{2em} & PASS \\
+ 3072 & 정규 (배수) & $4.68\times10^{-7}$ & $3.07\times10^{-4}$ & -- \hspace{2em} & PASS \\
+ 4096 & 정규 (교차 검증)$^*$ & $0$ \hspace{2.5em} & $4.10\times10^{-4}$ & -- \hspace{2em} & PASS \\
+\midrule
+ \textbf{127} & \textbf{경계 (비배수)} & $\mathbf{1.80\times10^{-7}}$ & $\mathbf{1.00\times10^{-4}}$ & \textbf{--} \hspace{2em} & \textbf{PASS} \\
+ \textbf{257} & \textbf{경계 (비배수)} & $\mathbf{3.35\times10^{-7}}$ & $\mathbf{1.00\times10^{-4}}$ & \textbf{--} \hspace{2em} & \textbf{PASS} \\
+ \textbf{513} & \textbf{경계 (비배수)} & $\mathbf{3.27\times10^{-7}}$ & $\mathbf{1.00\times10^{-4}}$ & \textbf{--} \hspace{2em} & \textbf{PASS} \\
+\textbf{1023} & \textbf{경계 (비배수)} & $\mathbf{3.50\times10^{-7}}$ & $\mathbf{1.02\times10^{-4}}$ & \textbf{--} \hspace{2em} & \textbf{PASS} \\
+\textbf{2047} & \textbf{경계 (비배수)} & $\mathbf{4.99\times10^{-7}}$ & $\mathbf{2.05\times10^{-4}}$ & \textbf{--} \hspace{2em} & \textbf{PASS} \\
+\bottomrule
+\multicolumn{6}{l}{\footnotesize $^*$ $N=4096$의 경우 Serial 실행 대신 GPU의 Naive와 Tiled 간 상대 오차를 교차 검증.} \\
+\end{tabular}
+\end{table}
+
+실험 결과, 타일 크기의 배수가 아닌 6개의 행렬 크기($N\in\{127, 257, 500, 513, 1023, 2047\}$) 모두 정규 테스트 조건 크기(배수)와 동일한 수준의 상대 오차(약 $10^{-7}$)를 기록하며 검증을 통과하였다. Tiled 커널에 적용된 boundary padding 기법이 다양한 비배수 조건에서도 정상적으로 작동함을 확인할 수 있다.
+
+또한, FP64 연산과의 비교 결과 상대 오차는 $10^{-7}$에서 $10^{-6}$ 사이로 나타났다. 이는 CPU와 GPU 간의 FP32 비교에서는 서로 비슷하게 발생하여 겉으로 드러나지 않았던 단정밀도 연산의 누적 오차가, FP64과의 비교를 통해 측정된 것이다.
+
+
+\subsection{데이터 전송 오버헤드 분석}
+
+\begin{table}[H]
+\centering
+\caption{행렬 크기별 호스트-디바이스 간 데이터 전송 시간(H2D, D2H)과 Tiled 커널 실행 시간의 관계 및 Pinned Memory 적용에 따른 전송 오버헤드 감소 효과.}
+\label{tab:transfer}
+\small
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{rccccc}
+\toprule
+\multicolumn{1}{c}{$N$} & H2D (ms) & D2H (ms) & 총 전송 시간 (ms) & Tiled 커널 (ms) & 전송/커널 비율 \\
+\midrule
+   64 & 0.0157 & 0.0084 & 0.0241 & 0.00538 & $4.47\times$ \\
+  128 & 0.0304 & 0.0141 & 0.0445 & 0.00802 & $5.55\times$ \\
+  256 & 0.0560 & 0.0314 & 0.0874 & 0.02703 & $3.23\times$ \\
+  500 & 0.1763 & 0.0981 & 0.2744 & 0.17581 & $1.56\times$ \\
+  512 & 0.1828 & 0.1040 & 0.2868 & 0.17620 & $1.63\times$ \\
+ 1024 & 0.5140 & 0.3650 & 0.8790 & 1.29079 & $0.68\times$ \\
+ 2048 & 3.1056 & 1.4784 & 4.5839 & 9.60884 & $0.48\times$ \\
+ 3072 & 6.4858 & 3.0881 & 9.5739 & 32.8989 & $0.29\times$ \\
+ 4096 & 10.2592 & 5.3791 & 15.6384 & 78.3566 & $0.20\times$ \\
+\midrule
+\multicolumn{6}{c}{기본 메모리(Pageable)와 고정 메모리(Pinned) 성능 비교 (Tiled 커널, $\text{TILE}=16$)} \\
+\midrule
+  128 (Pageable) & 0.0271 & 0.0133 & 0.0404 & 0.0071 & $5.65\times$ \\
+  128 (Pinned)   & 0.0181 & 0.0085 & 0.0266 & 0.0071 & $3.74\times$ \\
+  256 (Pageable) & 0.0560 & 0.0328 & 0.0888 & 0.0244 & $3.64\times$ \\
+  256 (Pinned)   & 0.0360 & 0.0158 & 0.0518 & 0.0244 & $2.12\times$ \\
+  512 (Pageable) & 0.1834 & 0.1074 & 0.2908 & 0.1588 & $1.83\times$ \\
+  512 (Pinned)   & 0.1067 & 0.0453 & 0.1521 & 0.1587 & $0.96\times$ \\
+ 1024 (Pageable) & 0.5159 & 0.3488 & 0.8647 & 1.2925 & $0.67\times$ \\
+ 1024 (Pinned)   & 0.3866 & 0.1617 & 0.5483 & 1.2924 & $0.42\times$ \\
+ 2048 (Pageable) & 2.3751 & 1.3593 & 3.7345 & 9.9832 & $0.37\times$ \\
+ 2048 (Pinned)   & 1.3450 & 0.6255 & 1.9705 & 9.7022 & $0.20\times$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+행렬의 크기가 작은 조건($N \leq 512$)에서는 호스트-디바이스 간의 데이터 전송 오버헤드가 커널 실행 시간을 상회하는 반면, $N \geq 1024$ 조건부터는 연산 집약도가 증가함에 따라 커널 실행 시간이 전체 수행 시간의 대부분을 차지하기 시작한다(pageable 기준 전송/커널 비율은 $N=128$에서 $5.65\times$, $N=512$에서 $1.83\times$, $N=1024$에서 $0.67\times$로 단조 감소). Pinned memory를 적용할 경우, 호스트-디바이스 간 전송 속도가 대략 $1.5\times \sim 1.9\times$ 가속되는 효과를 보인다~\cite{cuda-best-practices}.
+
+소규모 행렬에서도 고정 메모리의 효과는 뚜렷하다. 총 전송 시간이 $N=128$에서 0.040~ms $\to$ 0.027~ms, $N=256$에서 0.089~ms $\to$ 0.052~ms, $N=512$에서 0.291~ms $\to$ 0.152~ms로 감소하였고, $N=1024$에서 0.865~ms에서 0.548~ms로, $N=2048$에서도 3.735~ms에서 1.971~ms로 대폭 감소한 것을 확인할 수 있다. 특히 $N=512$에서는 pinned 적용으로 전송/커널 비율이 $1.83\times$에서 $0.96\times$로 떨어져, 전송 바운드에서 커널 바운드로의 전환점이 pageable 대비 더 작은 $N$ 쪽으로 이동함을 정량적으로 보여준다.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\linewidth]{figs/chart6_transfer_stack.png}
+\caption{행렬 크기 및 메모리 유형에 따른 호스트-디바이스 전송 시간(H2D, D2H)과 타일형 커널 실행 시간의 누적 구성 비교(15회 측정 평균값). Pinned memory는 전송 오버헤드를 대폭 감축시키는 반면 커널 실행 시간 자체에는 영향을 미치지 않음을 확인할 수 있다. Error Bar는 커널 실행 시간의 표준편차이다.}
+\label{fig:chart6}
+\end{figure}
+
+행렬 크기가 작을수록 전체 수행 시간 중 H2D, D2H이 차지하는 비중이 절대적이지만, 행렬 크기가 증가함에 따라 커널 연산 시간의 비중이 급격히 증가한다. 고정 메모리를 사용할 경우, 커널 실행 시간은 일정하게 유지되면서 전송 오버헤드만 약 절반으로 감소하므로 성능 향상 효과가 전송 비중이 높은 중소규모 행렬 크기에 집중됨을 확인할 수 있다. 
+
+\subsection{D2D 대역폭 측정}
+
+256 MB 버퍼를 \emph{복사마다 개별 CUDA event로 측정}(첫 측정 drop, 20회)한 per-copy 대역폭 분포는 636.76 $\pm$ 1.02 GB/s (median 636.61, IQR 1.02)이다. 산포가 0.2\% 수준으로 매우 작아 단일 합산 측정과 평균이 거의 같음을 확인하였다. 이 값은 RTX 3080의 대역폭 760 GB/s~\cite{rtx3080-spec} 의 약 84\% 이며, 해당 값을 Roofline 차트 (figure~\ref{fig:chart5}) 의 메모리 경계선 기울기로 사용하였다.
+
+figure~\ref{fig:chart9} 의 box plot 은 이 per-copy 분포가 중앙값 대비 약 $0.1\%$ 폭으로 극히 조밀함을 확인할 수 있다.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.55\linewidth]{figs/chart9_box_d2d_bw.png}
+\caption{\textbf{D2D 대역폭 분포.} 256 MB 버퍼를 복사마다 개별 event로 측정한 per-copy GB/s 분포.}
+\label{fig:chart9}
+\end{figure}
+
+\subsection{측정 분포 및 이상치}
+
+단일 평균값만으로는 측정의 산포와 간헐적인 outlier를 드러낼 수 없기에  Rosner's Generalized ESD~\cite{cuda-best-practices} 검정($\alpha=0.05$, 의심 상한 $r=\max(1,\lfloor 0.3n\rfloor)$)으로 이상치를 판정하였다.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\linewidth]{figs/chart7_box_kernel.png}
+\caption{\textbf{커널 시간 분포 및 이상치.} Serial / Naive / Tiled 의 커널 시간을 $N$ 별 box plot으로 표시. \emph{inlier IQR이 중앙값의 $<1.5\%$ 로 매우 작아} serial--GPU 를 함께 담는 6 decade 절대 로그축에서는 box가 중앙값 선으로 붕괴하므로, 각 표본을 \emph{그룹 중앙값 대비 \%편차}로 환산해 산포를 드러낸다. $y$ 는 symlog 로 0 부근은 선형. 절대 크기는 본문 표 및 figure~\ref{fig:chart1}, \ref{fig:chart2} 참조.}
+\label{fig:chart7}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\linewidth]{figs/chart8_box_transfer.png}
+\caption{\textbf{H2D/D2H 전송 분포.} pageable vs pinned (각 15회 반복), $N\in\{128,256,512,1024,2048\}$. 네 계열(H2D/D2H $\times$ pageable/pinned)이 절대축에서는 $100\times$ 이상 범위에 걸쳐 작은 $N$ 군이 평평해진다. 절대 중앙값에서 pinned $<$ pageable 이고, 편차 box 폭에서도 pinned 의 산포가 더 작음을 동시에 확인할 수 있다. 대부분의 편차는 $\pm2.5\%$ 이내이다.}
+\label{fig:chart8}
+\end{figure}
+
+\subsubsection{이상치 검출 빈도의 결정 요인}
+
+figure~\ref{fig:chart7}에서 이상치가 감지되나, 측정 자체의 불안정성이 아닌, 측정 정밀도와 검정 상한, GPU의 이산적 클럭 상태가 결합하여 나타난 결과로 판단된다. 가장 근본적인 원인은 분포의 조밀함에 있다. inlier IQR이 중앙값의 $1.5\%$ 미만으로 극히 조밀하므로, 절대 시간으로는 수 ms 가운데 $1\%$ 수준에 불과한 미세 변동도 GESD의 정규화 통계량에서는 통계적으로 유의한 편차로 환산되며, 분포가 조밀할수록 잔여 변동의 상대적 크기가 커져 검출 민감도가 높아진다. 검정의 의심 상한을 $r=\lfloor 0.3n\rfloor$로 설정한 점도 검출량을 키우는데, 이 설정에서 $n=20$ 군은 최대 6개($30\%$)까지 판정될 수 있고 실제로 $N\geq256$의 26개 군 가운데 6개가 이 상한에 도달한다(Tiled $N\in\{500,1024,3072,4096\}$, Naive $N{=}768$, Serial $N{=}500$). 상한을 보수적으로 낮추면 표시 개수는 줄지만 분포 간 판정 일관성이 떨어지므로, 본 연구는 상한을 고정하고 검출량을 그대로 기술하였다. 검출된 이상치의 방향 분포 또한 이들이 무작위 오측이 아님을 뒷받침한다. 63개 가운데 41개($65\%$)가 중앙값보다 느린 쪽에 치우친 양의 방향 비대칭을 보이는데, 이는 GPU Boost 클럭이 정착하기 전의 초기 구간, 백그라운드 드라이버 및 OS, 간헐적 preemption과 같은 일시적 간섭으로 판단된다. 즉, 이상치의 다수는 분포가 충분히 조밀하여 모든 잔여 변동이 드러난 결과이고 그 크기도 대부분 $\pm3\%$(절대값 수 ms) 이내이므로, 이상치를 제거한 평균과 원본 평균의 차이는 무시할 수 있는 수준이어서 Speedup 결론은 변하지 않는다.
+
+%==========================================================
+\section{Discussion}
+%==========================================================
+
+\subsection{Scalability}
+
+세 가지 구현 방식은 모두 $O(N^3)$의 연산량을 공유하지만, 행렬 크기 N에 따른 실제 실행 시간의 증가 양상은 다르다. Figure~\ref{fig:chart1}에서, 기울기는 Serial이 약 3.23, Naive와 Tiled가 각각 약 1.56으로 확인되었다. GPU의 기울기가 이론적 예상치인 3보다 현저히 작게 나타나는 원인은 N이 작은 구간에서의 kernel launch 오버헤드 때문이다. N=4부터 64 사이의 구간에서는 커널 오버헤드가 실제 연산 시간을 압도하여 실행 시간이 거의 평탄하게 유지되며, 이것이 전체 기울 기를 낮추는 주된 요인으로 작용함을 확인하였다. 실제로 오버헤드의 영향이 큰 구간을 제외하고 N $\geq$ 256인 데이터에 대해서만 회귀 분석을 수행하면, 기울기는 Serial 약 3.8, Naive와 Tiled 약 2.9로 나타나며 이론적 점근선에 훨씬 가까워짐을 분석 스크립트를 통해 확인할 수 있다.
+
+Serial baseline 자체도 메모리 접근 순서에 따라 성능이 한 자릿수 이상 달라지므로, 어떤 루프 순서를 기준으로 삼느냐가 Speedup 의 절대 수치를 좌우한다. table~\ref{tab:cpuvar} 는 동일한 FP32 행렬에 대해 네 가지 CPU 루프 순서를 측정한 결과이다.
+
+\begin{table}[H]
+\centering
+\caption{CPU loop order 별 시간 (ms, 15회 평균). Same FP32 행렬, \texttt{-O3 -arch=native}.}
+\label{tab:cpuvar}
+\small
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{rrrrrr}
+\toprule
+$N$ & \emph{ijk} & \emph{ikj} & \emph{jki} & blocked64 & 최악 / 최선 \\
+\midrule
+ 256 &  15.39 &   1.43 &  36.49 &   1.76 & 25.5$\times$ \\
+1024 & 3205.55 & 92.74 & 10938.45 & 184.52 & 118.0$\times$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+같은 Serial 3중 for 루프라도 메모리 접근 순서에 따라 N=1024 에서 최대 약 \textbf{118$\times$} 의 차이가 발생한다. \emph{ikj} 대비 GPU Speedup은 약 1/30 로 줄어들지만, 그래도 N=1024 에서 Tiled 가 약 72$\times$ 빠름을 확인할 수 있다 (= 92.7 / 1.291).
+
+\subsection{GPU vs.\ CPU Crossover}
+
+crossover는 시간 기준에 따라 두 가지로 본다. 커널 순수 시간 기준으로는 GPU는 launch 오버헤드 약 3 $\mu$s가 floor하기에 N=4($0.000126$ ms)와 N=16($0.00175$ ms)에서 Serial 이 GPU보다 빠르다. N=64 부터 GPU가 더 빨라지며(\emph{ijk} 기준 0.108 ms vs 0.0051 ms, $\approx 21\times$) crossover 가 $N\approx 32$ 에 놓인다. 전송을 포함한 end-to-end 기준에서도 결과는 거의 같다. 이때, pageable 메모리에서 N=64 의 총 GPU 시간은 약 $0.0157 + 0.0051 + 0.0084 \approx 0.029$ ms 로 Serial 의 $0.11$ ms 보다 작아 crossover 가 N=32--64 사이에 머문다. 다만 전송 비중이 더해지면서 전송 비용 우위는 약해짐을 확인할 수 있다.(table~\ref{tab:transfer}, N=64 에서 전송이 커널의 약 $4.5\times$).
+
+pinned 메모리는 이 crossover 를 약간 더 왼쪽으로 민다. N=1024 에서 H2D+D2H 가 pageable 0.86 ms 에서 pinned 0.55 ms 로 줄면 총 end-to-end 시간이 약 2.16 ms 에서 1.84 ms 가 되는데, 이 효과는 전송 비중이 큰 작은 N 일수록 커서 end-to-end crossover 를 더 작은 N 쪽으로 이동시킨다. 본 측정에서는 이미 N=16 부근에 crossover 가 있어 시각적 이동량은 작으나, 데이터 재사용이 없는 일회성 곱셈에서는 pinned 메모리의 가치가 크다는 정량 근거가 된다.
+
+작은 행렬에서 GPU가 상대적으로 불리한 데에는 네 요인이 겹친다. 첫째, 커널 호출 자체에 마이크로초급 고정 비용(launch overhead, $\sim 3$ $\mu$s, $N=4$의 측정값 floor)이 든다. 둘째, $N=64$에 $16\times16$ 블록이면 grid 가 단 $4\times4=16$ 블록으로 RTX 3080 의 68개 SM 대비 한참 부족해 점유율이 떨어진다. 셋째, 활성 워프 수가 부족하면 warp scheduler 가 메모리 latency 를 숨기지 못한다. 넷째, 데이터가 작을수록 커널 시간이 줄어 상대적인 PCIe 전송 비용 비중이 커진다.
+
+\subsection{Tiled vs.\ Naive Kernel}
+
+측정 결과는 두 영역으로 나뉜다. table~\ref{tab:tilevsnaive} 와 같이 타일링의 효과가 두드러지는 영역은 중간 크기 $N\approx 1024$ 부근으로 한정된다.
+
+\begin{table}[H]
+\centering
+\caption{Tiled / Naive 시간 비교 (메인 13개 N).}
+\label{tab:tilevsnaive}
+\small
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{rrrr}
+\toprule
+$N$ & Naive (ms) & Tiled (ms) & Naive/Tiled \\
+\midrule
+   64 & 0.00506 & 0.00538 & 0.94$\times$ \\
+  256 & 0.02397 & 0.02703 & 0.89$\times$ \\
+  500 & 0.14706 & 0.17581 & 0.84$\times$ \\
+  512 & 0.15578 & 0.17620 & 0.88$\times$ \\
+  768 & 0.48265 & 0.54807 & 0.88$\times$ \\
+ 1024 & 1.55860 & 1.29079 & \textbf{1.21}$\times$ \\
+ 1536 & 3.95270 & 4.29396 & 0.92$\times$ \\
+ 2048 & 9.00747 & 9.60884 & 0.94$\times$ \\
+ 3072 & 30.46   & 32.90   & 0.93$\times$ \\
+ 4096 & 72.60   & 78.36   & 0.93$\times$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+한 출력 원소를 만드는 데 필요한 부동소수 연산은 $2N$ FLOP이고, 메모리 접근량은, Naive의 경우 $A$ 의 한 행과 $B$ 의 한 열, 즉 $2N$ 원소 = $8N$ B 를 읽으므로 $\mathrm{AI}_{\text{naive}} = 0.25$ FLOP/B, Tiled 는 공유 메모리 재사용으로 $\mathrm{AI}_{\text{tiled}} \approx \mathrm{TILE}/4$ FLOP/B가 되어 TILE=16 에서 약 4 FLOP/B, TILE=32 에서 약 8 FLOP/B 로 올라간다.
+
+이러한 arithmatic intensity(AI)를 Roofline 모델 위에 올리면 두 커널이 왜 비슷한 성능에 머무는지를 확인할 수 있다(figure~\ref{fig:chart5}). 측정 D2D 대역폭 637 GB/s로 메모리 roofline을 그으면, AI 0.25 인 Naive의 메모리 바운드 한도는 약 $0.25 \times 637 \approx 159$ GFLOPS. 그러나 실측 Naive는 N=1024 에서 1378 GFLOPS, N=3072 에서 1904 GFLOPS로 roofline 의 약 9--12$\times$ 위쪽에 위치한다. 이는 글로벌 메모리 접근의 상당수가 L2 캐시에 적중되어 유효 대역폭이 paper spec의 BW 보다 훨씬 크기 때문이다. 즉 Naive 도 사실상 캐시 효과를 누리고 있어 Tiled의 부가 이득이 줄어는 것이 table~\ref{tab:tilevsnaive} 의 비율이 1 근처에 머무는 이유라고 판단된다.
+
+figure~\ref{fig:chart5}는 이를 Roofline 평면 위에 직접 배치한다. Naive의 측정점이 이론 AI(0.25 FLOP/B)가 규정하는 메모리 roofline보다 한 자릿수 가까이 위에 놓이는 것을 확인할 수 있다. 동시에 Naive와 Tiled의 측정점이 compute roofline 한참 아래의 비슷한 높이에 몰려 있어, 두 구현 모두 아직 산술 유닛이 아니라 메모리, 오버헤드에 묶여 있고 그래서 실측 격차가 좁다는 점이 table~\ref{tab:tilevsnaive}와 함께 확인할 수 있다.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.78\linewidth]{figs/chart5_roofline.png}
+\caption{\textbf{Roofline.} 측정 D2D 대역폭 637 GB/s, peak = 29.8 TFLOPS. Naive의 이론적 AI는 약 0.25 FLOP/B이나, 측정값은 메모리 roofline 위쪽 ($\sim$ 1500--2000 GFLOPS) 에 위치한다. Ampere의 큰 L1/L2 캐시가 글로벌 메모리 액세스를 흡수해 유효 AI를 끌어올린 결과로 판단. Tiled(TILE=16)의 AI $\approx$ 4 는 메모리 rooflin에서 더 멀리 떨어져 있으나, 캐시 효과로 인해 Naive와의 실측 격차는 좁다.}
+\label{fig:chart5}
+\end{figure}
+
+개별 최적화 기법이 성능에 실제로 기여하는 것은 ablation으로 분리하여 확인하였다. table~\ref{tab:ablation}은 네 가지 ablation을 $N=1024$ 에서 측정하여 각 구현 디테일의 기여도를 정량화한 결과다.
+
+\begin{table}[H]
+\centering
+\caption{Tiled / Naive 커널 ablation (N=1024).}
+\label{tab:ablation}
+\small
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{lrrr}
+\toprule
+구성 (N=1024) & 시간 (ms) & GFLOPS & 비고 \\
+\midrule
+Tiled base, TILE=16 (기본)              & 1.291 & 1664 & 기준선 \\
+Tiled base, TILE=32                     & 1.407 & 1526 & TILE=32 비교 \\
+Tiled (패딩), TILE=32         & 1.418 & 1514 & shared mem stride $T{+}1$ \\
+Tiled \texttt{no \_\_restrict\_\_}, TILE=16 & 1.276 & 1684 & ptr alias 가능성 노출 \\
+Tiled \texttt{no \#pragma unroll}, TILE=16 & 1.187 & 1810 & 내부 k-loop unroll 제거 \\
+Naive (coalescing 미정렬), 16$\times$16 & \textbf{4.399} & \textbf{488} & row/col swap → coalescing 깨짐 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+bank conflict의 영향은 대부분 무시 가능한 것으로 확인된다. Tiled (TILE=32)의 base 와 패딩 버전은 차이가 약 0.8\%(1.407 ms vs 1.418 ms)로 측정 noise 수준으로 판단된다. 따라서 row-major $T \times T$ 인덱싱은 32-bank float 와 정합해 conflict 가 없다는 것은 해당 측정이 근거가 될 수 있다. \texttt{\_\_restrict\_\_} 와 \texttt{\#pragma unroll} 제거 버전도 기준선과 run-to-run 측정 noise 정도의 차이만 보인다. 컴파일러가 이미 충분히 최적화가 되어 본 행렬 크기와 컴파일러(CUDA 13.2) 조합에서는 두 힌트에 따른 차이가 없다고 판단된다. 반면, coalescing을 깨면 시간이 3.4배 증가하기에~\cite{cuda-best-practices}, 메모리 접근 패턴이 본 워크로드에서 가장 결정적인 요인임을 확인할 수 있다.
+
+$N=1024$ 에서는 Tiled 가 21\% 더 빠르지만, $N \geq 1536$ 부터는 두 구현이 거의 동률이거나 Naive 가 약간 더 빠르다. 위 Roofline에서 다뤘던 것과 같이 Ampere의 큰 L1+L2 캐시가 Naive 에서도 행/열 재사용을 잘 흡수한다는 점과, Tiled 가 매 외부 반복마다 공유 메모리 적재, 두 번의 \texttt{\_\_syncthreads()}, 경계 패딩 분기를 수행하는데 이 오버헤드가 캐시 효과로 이미 줄어든 메모리 이득을 상쇄한다는 점 때문으로 판단하였다. 이때, 더 큰 TILE 에 register tiling 을 더하면 Tiled 우위가 다시 벌어질 가능성이 있을 것이다.
+
+\subsection{Speedup}
+
+\begin{table}[H]
+\centering
+\caption{Speedup.}
+\label{tab:speedup}
+\small
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{rrrr}
+\toprule
+$N$ & Serial / Naive & Serial / Tiled & Naive / Tiled \\
+\midrule
+    4 &      0.041$\times$ &      0.038$\times$ &      0.936$\times$ \\
+   16 &      0.483$\times$ &      0.492$\times$ &      1.018$\times$ \\
+   64 &       21.4$\times$ &       20.1$\times$ &      0.940$\times$ \\
+  128 &      260.4$\times$ &      223.5$\times$ &      0.858$\times$ \\
+  256 &      650.9$\times$ &      577.2$\times$ &      0.887$\times$ \\
+  500 &      525.5$\times$ &      439.6$\times$ &      0.837$\times$ \\
+  512 &     1106.1$\times$ &      977.9$\times$ &      0.884$\times$ \\
+  768 &      975.9$\times$ &      859.4$\times$ &      0.881$\times$ \\
+ 1024 & \textbf{2265.6}$\times$ & \textbf{2735.6}$\times$ & \textbf{1.207}$\times$ \\
+ 1536 &     1648.5$\times$ &     1517.5$\times$ &      0.921$\times$ \\
+ 2048 &     4626.4$\times$ &     4336.9$\times$ &      0.937$\times$ \\
+ 3072 & \textbf{4660.2}$\times$ &    4314.2$\times$ &      0.926$\times$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.82\linewidth]{figs/chart3_speedup.png}
+\caption{Speedup 3 종 (Serial/Naive, Serial/Tiled, Naive/Tiled). 매우 작은 $N$ ($\leq 16$) 에서는 launch overhead가 cubic 산술량을 압도하여 오히려 GPU가 느림. $N \geq 64$ 부터 GPU가 빨라지며, $N=3072$ 에서 Serial/Naive 비율이 약 4660$\times$ 에 도달. Naive/Tiled 는 $N=1024$ 근방에서만 1을 약간 초과.}
+\label{fig:chart3}
+\end{figure}
+
+figure~\ref{fig:chart3} 에서 가장 눈에 띄는 것은 작은 $N$($\leq 16$)에서 Serial/GPU 두 곡선이 모두 $1$ 미만 영역에 놓인다는 점이다. 이 구간에서는 GPU 가 오히려 느리며, $N$ 이 커질수록 Serial 대비 Speedup이 단조 증가하여 $N=3072$ 에서 약 \textbf{4660$\times$} 에 도달한다. 반면 Naive/Tiled 곡선은 $N\!\approx\!1024$ 부근에서만 $1$ 을 넘고($1.21\times$) 나머지 $N$ 에서는 $1$ 근방에 머무는데, 큰 캐시로 인해 Naive 도 사실상 캐시 효과를 누린다는 점 때문으로 판단된다.
+
+\subsection{블록 및 타일 크기 민감도}
+
+\subsubsection{Naive 9개 launch 구성}
+
+\begin{table}[H]
+\centering
+\caption{Naive launch 구성 9개 (N=1024).}
+\label{tab:naivesens}
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{lrrrrr}
+\toprule
+구성 & threads/block & mean (ms) & GFLOPS & active blk/SM & 점유율 \% \\
+\midrule
+8$\times$8   &   64 & 1.406 & 1528 & 16 & 66.67 \\
+16$\times$16 &  256 & 1.142 & 1880 &  6 & 100.00 \\
+32$\times$32 & 1024 & 1.190 & 1805 &  1 & 66.67 \\
+8$\times$32  &  256 & 1.373 & 1564 &  6 & 100.00 \\
+32$\times$8  &  256 & 1.038 & \textbf{2070} &  6 & 100.00 \\
+16$\times$32 &  512 & 1.075 & 1998 &  3 & 100.00 \\
+32$\times$16 &  512 & 1.052 & \textbf{2042} &  3 & 100.00 \\
+4$\times$64  &  256 & 2.341 &  917 &  6 & 100.00 \\
+64$\times$4  &  256 & 1.029 & \textbf{2087} &  6 & 100.00 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.82\linewidth]{figs/chart4_heatmap.png}
+\caption{Naive block 구성 heatmap ($N=1024$, 9개 구성). 32$\times$8, 32$\times$16, 64$\times$4 처럼 warp 정렬된 행 방향을 가진 구성이 2000+ GFLOPS 로 우세. 비대칭 8$\times$32(=1564) / 4$\times$64(=917) 는 워프 정렬이 깨져 성능이 크게 떨어진다.}
+\label{fig:chart4}
+\end{figure}
+
+figure~\ref{fig:chart4} 의 heatmap 은 table~\ref{tab:naivesens}에서 워프 정렬이라는 단일 요인이 어떻게 성능을 가르는지 시각적으로 분리한다. 이를 통해 점유율이 100\%으로 같은 구성들 사이에서도 색이 갈리므로, 점유율이 아니라 \emph{coalescing}이 가장 큰 요인임이 확인할 수 있다.
+
+block 의 행 길이가 32의 배수인 구성이 가장 빠르다는 것을 확인할 수 있다. $32\times8$, $32\times16$, $64\times4$ 가 모두 2000 GFLOPS 이상으로, 워프 정렬된 coalesced 액세스의 직접적 효과이다. 또한, $8\times8$ 은 $16\times16$ 보다 active blocks/SM이 더 많은데도(16 vs 6) GFLOPS는 약 19\% 낮은데, 블록당 자원이 너무 적으면 ILP가 부족해 latency hiding이 저하된다~\cite{volkov-occupancy}. 그리고, 워프가 행을 가로질러 두 개 워프로 분리되어 coalesce 되지 않고 한 워프 내 활용도가 $8/32 = 25\%$ 에 그쳐, 917 GFLOPS로 best의 절반 이하로, 비대칭 극단인 $4\times64$(행 방향 4 스레드, 열 방향 64 스레드)는 매우 느리다는 것을 확인할 수 있다.
+
+\subsubsection{Tiled 8개 TILE 크기}
+
+\begin{table}[H]
+\centering
+\caption{Tiled TILE 8개 (N=1024).}
+\label{tab:tilesens}
+\small
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{rrrrrr}
+\toprule
+TILE & threads/block & mean (ms) & GFLOPS & active blk/SM & 점유율 \% \\
+\midrule
+ 6 &   36 & 2.972 &  723 & 16 & 37.50 \\
+ 8 &   64 & 1.394 & 1540 & 16 & 66.67 \\
+12 &  144 & 1.416 & 1517 &  9 & 84.38 \\
+16 &  256 & \textbf{1.176} & \textbf{1826} &  6 & 100.00 \\
+20 &  400 & 1.282 & 1675 &  3 & 78.12 \\
+24 &  576 & 1.212 & 1772 &  2 & 75.00 \\
+28 &  784 & 1.401 & 1533 &  1 & 51.04 \\
+32 & 1024 & 1.272 & 1688 &  1 & 66.67 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.82\linewidth]{figs/chart4_sensitivity.png}
+\caption{(좌) Naive 블록 9개 / (우) Tiled TILE 8개. \emph{Tiled} 측 두 N 모두에서 TILE=16이 가장 좋은 결과를 내며, 비-2$^n$ TILE (12, 20, 24, 28) 은 동일 N 에서 100--200 GFLOPS 손실. 가장 작은 TILE=6 은 점유율 37.5\%으로, 성능이 절반 이하로 떨어진다.}
+\label{fig:chart4b}
+\end{figure}
+
+figure~\ref{fig:chart4b}의 Tiled 패널은 table~\ref{tab:tilesens}의 TILE 의존성을 곡선으로 보여, TILE=16과 그 양옆 비-2$^n$ TILE(12, 20, 24, 28)의 손실 골이 두 $N$ 표본에서 동일하게 재현됨을 확인할 수 있다. 가장 왼쪽 TILE=6 점이 점유율 37.5\%으로 급락하는 모습도 직접 드러나, 워프 정렬 + 점유율 + 재사용이 함께 작용해 TILE=16이 가장 균형잡힌 크기라는 것을 확인할 수 있다.
+
+먼저 TILE=16 이 두 N 표본($512, 1024$)에서 모두 가장 좋은 값을 보이는데, 점유율 100\%, 워프의 정수 분할, $\mathrm{AI} \approx 4$ FLOP/B 가 만나는 포인트기 때문이다. TILE=12 는 점유율 84\% 임에도 GFLOPS 가 TILE=16 보다 약 17\% 낮은데, 워프 정렬이 깨져 compute 효율이 떨어지기 때문이며, TILE=28 은 점유율이 51\% 까지 떨어져 추가로 손실이 나는 것을 확인하였다(1533 GFLOPS). 또한, TILE=6 은 점유율 37.5\%로 가장 낮고 시간도 가장 긴데, 작은 TILE 특유의 재사용 부족과 점유율 부족이라는 문제로 판단된다.
+
+즉, 점유율(Table~\ref{tab:naivesens}, Table~\ref{tab:tilesens}) 블록의 행 길이가 32 의 배수일 때 성립하는 워프 정렬, 블록당 충분한 스레드 수가 확보하는 ILP 가용성, 그리고 공유 메모리 사용량과 점유율 사이의 trade-off. 이 세 요인이 동시에 작용함을 확인하였다. 이 세 축이 모두 균형을 이루는 지점이 블록의 행 길이를 16 또는 32로 잡아 TILE 과 일치시키는 구성이며, 따라서 해당 구성이 안전한 기본 선택이라는 결론이 본 측정에서 직접 도출할 수 있다.
+
+%==========================================================
+\section{Tensor Core / Register Tiling / Stream Overlap}
+%==========================================================
+
+과제의 범위인 FP32 Serial/Naive/shared-memory Tiled를 넘어서는, 현대의 Nvidia GPU 최적화를 추가로 측정한 및 분석하였다. register-level tiling, double buffering, stream overlap은 순수 FP32이며 과제의 float 요건을 준수하지만, 기법은 범위를 벗어난다. Tensor Core TF32 / FP16은 데이터 타입까지 벗어나며, 정확도 trade-off가 핵심 분석 대상이다. 모든 측정은 본문과 동일한 고정 시드 $\cdot$ warmup $\cdot$ drop-first를 따르며, 시간은 CUDA event 기반 커널-only(Phase J$\sim$L) 또는 pinned 호스트 버퍼의 end-to-end wall이다. 정확도 reference는 $N\!\le\!2048$에서 CPU FP64 누적 기준 구현, $N\!=\!4096$에서는 본문의 baseline tiled FP32와 교차검증을 하였다.
+
+\subsection{Register-level tiling + double buffering (FP32)}
+
+스레드당 $\mathrm{TM}\times\mathrm{TN}$ micro-tile를 레지스터에 누적하면 shared-memory에서 읽은 원소 하나가 $\mathrm{TM}\times\mathrm{TN}$회 재사용되어 AI가 급등하였다. 권장 구성 $\mathrm{BM}=\mathrm{BN}=64,\ \mathrm{BK}=16,\ \mathrm{TM}=\mathrm{TN}=4$(원소당 16 FMA, 256 threads/block)와 대안 $128\times128$ 블록, $8\times8$ micro-tile을 Tiled(TILE=16) baseline과 비교했다.
+
+\begin{table}[H]
+\centering
+\caption{FP32 register tiling vs.\ baseline shared-memory Tiled.}
+\label{tab:regtile}
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{rrrrrr}
+\toprule
+$N$ & baseline Tiled16 & reg $64\times64/4\times4$ & reg $128\times128/8\times8$ & reg db $64\times64$ & 최고 speedup \\
+    & (occ 100\%) & (occ 66.7\%) & (occ 33.3\%) & (occ 50\%, cp.async) & (vs baseline) \\
+\midrule
+1024 & 1661 & \textbf{12560} & 10432 & 9433 & $\mathbf{7.56\times}$ \\
+2048 & 1788 & 13166 & \textbf{13873} & 9859 & $\mathbf{7.76\times}$ \\
+4096 & 1768 & 11973 & \textbf{13250} & 9240 & $\mathbf{7.49\times}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Register tiling 은 baseline 대비 약 7.5$\times$(최대 13.9 TFLOPS $\approx$ FP32 이론 피크 29.8 TFLOPS 의 46.6\%)를 달성하였다~\cite{rtx3080-spec}. 여기서 해당 가속은 더 낮은 점유율(66.7\% / 33.3\%)에서 발생하였다. 스레드당 레지스터 작업량을 늘려 instruction level의 병렬성으로 메모리 지연을 가린 결과로, Volkov의 low occupancy에서 더 높은 성능 관찰과 정확히 일치함을 확인하였다~\cite{volkov-occupancy}. 작은 $N\!=\!1024$에서는 레지스터 압박이 적은 $64\times64$가, 큰 $N$에서는 재사용이 더 큰 $128\times128$이 우세하다.
+
+double buffering 은 오히려 negative 결과를 보인다. 동일 타일 파라미터에 shared-memory 더블 버퍼와 비동기 복사(\texttt{cp.async}, sm\_80 이상)~\cite{cuda-prog-guide}를 적용한 double buffer는 오히려 25\% 이상 느리다. register-tiled 커널은 이미 compute-bound이기에 가릴 load-use stall 이 거의 없고, 경계 처리를 위해 4-byte 단위로 발행한 \texttt{cp.async}의 명령 오버헤드가 발생한다. 즉, double buffering 은 memory-bound 커널에서만 유효하다는 점을 정량적으로 확인 가능하다.
+
+\subsection{Tensor Core -- TF32 / FP16 (정확도 trade-off)}
+
+WMMA API로 TF32(fragment 16$\times$16$\times$8) / FP16(16$\times$16$\times$16) 커널을 구현했다(둘 다 FP32 accumulate, 블록당 2$\times$2 warp $\to$ 32$\times$32 출력, shared-memory staging). 임의 $N$은 32의 배수로 zero-padding하여 부분 fragment 가드를 제거했고, $N\!=\!1000$으로 패딩 정확성을 확인하였다.
+
+\begin{table}[H]
+\centering
+\caption{Tensor Core Kernel. TF32/FP16은 $\varepsilon(N)$를 의도적으로 초과하기에 완화한 tol(TF32 $4\times10^{-3}$, FP16 $2\times10^{-2}$)로 PASS 판정하되, 상대오차는 그대로 기록. $N\!=\!1000$은 패딩 경계 케이스.}
+\label{tab:tensorcore}
+\small
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{rrrrr}
+\toprule
+$N$ & WMMA TF32 (GFLOPS) & TF32 rel err & WMMA FP16 (GFLOPS) & FP16 rel err \\
+\midrule
+1024 & 5154 & $2.53\times10^{-4}$ & 7494 & $2.53\times10^{-4}$ \\
+2048 & 6504 & $2.82\times10^{-4}$ & 8660 & $2.84\times10^{-4}$ \\
+4096 & 6863 & $2.71\times10^{-4}$ & 9868 & $2.69\times10^{-4}$ \\
+1000 & 4809 & $\mathbf{2.42\times10^{-4}}$ & 7026 & $\mathbf{2.41\times10^{-4}}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+정확도 측면에서, TF32(10-bit mantisa)$\cdot$FP16(10-bit mantisa)의 입력 절단 때문에 상대오차가 FP32 대비 약 200$\times$ 증가($\sim\!10^{-6}\!\to\!\sim\!2.7\times10^{-4}$)하였다. 하지만, accumulator가 FP32이기에 $10^{-2}$ 수준까지 발산하지는 않았다. WMMA 커널의 상대오차는 cuBLAS의 TC 경로와 자릿수까지 일치하는 것까지도 확인하였다. 즉, 직접 구현한 fragment 연산이 TF32 rounding을 수행함을 확인한 것이다. 경계 $N\!=\!1000$도 패딩 후 다른 $N$과 동일한 오차($\sim\!2.4\times10^{-4}$)로, padding 방식이 정확함을 입증한다.
+
+성능 관점에서, 직접 구현한 WMMA(5--10 TFLOPS)는 잘 튜닝된 FP32 register-tiled 커널(12--14 TFLOPS)을 넘지 못함을 확인하였다. 이는 본 WMMA 커널이 32$\times$32 블록 타일에 warp당 fragment 1개만 누적하여 AI가 낮고, \texttt{\_\_syncthreads}가 잦기 때문이다. Tensor Core 유닛을 포화시키기 위해서는 cuBLAS 수준의 정교한 타일링/파이프라이닝이 필요함을 확인할 수 있다.
+
+figure~\ref{fig:chartE2}는 위의 정확도와 성능 논의를 하나의 정밀도--성능 평면에 묶어 보여준다. FP32 계열이 $\sim\!10^{-6}$ 오차 대역에 모여 있는 반면 TF32/FP16 은 약 $200\times$ 큰 $\sim\!2.7\times10^{-4}$ 대역으로 우측 고처리량으로 이동하는데, 이를 통해 정밀도와 성능을 trade-off하는 Pareto 이동을 확인할 수 있다.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.82\linewidth]{figs/chartE2_precision_perf.png}
+\caption{정밀도--성능 trade-off($N\!\le\!2048$). FP32는 $\sim\!10^{-6}$ 오차 대역, TF32/FP16은 $\sim\!2.7\times10^{-4}$ 대역에 위치 -- 약 200$\times$의 오차를 감수하고 우측으로 이동.}
+\label{fig:chartE2}
+\end{figure}
+
+\subsection{cuBLAS ceiling 비교}
+
+이때 cuBLAS의 상한을 측정하기 위해 cuBLAS의 범용 GEMM 진입점으로(row-major $C\!=\!A\!\cdot\!B$를 위한 column-major 인자 swap) FP32 / TF32 고속 연산 모드 / FP16 입력 + FP32 누적을 측정했다~\cite{cublas-doc}.
+
+\begin{table}[H]
+\centering
+\caption{cuBLAS reference GFLOPS.}
+\label{tab:cublas}
+\small
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{rrrr}
+\toprule
+$N$ & cuBLAS FP32 & cuBLAS TF32 & cuBLAS FP16 \\
+\midrule
+1024 & 16132 & 27542 & 34010 \\
+2048 & 23621 & 30496 & 52198 \\
+4096 & 21164 & 28630 & 56154 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+cuBLAS는 TC의 실제 처리량을 한계치까지 끌어낸다. TF32 성능은 약 28--30 TFLOPS에 달하여 GA102의 TF32 텐서 이론상 최대치인 약 29.8 TFLOPS에 사실상 도달하며~\cite{nvidia-ampere-ga102}, FP16 성능은 약 52--56 TFLOPS로 FP32-accumulate 최대 성능(약 59.5 TFLOPS)의 약 94\% 수준에 이른다. 직접 구현한 커널과의 성능 격차는 매우 뚜렷하게 나타난다. 단순하게 구현한 WMMA는 cuBLAS TC 성능의 약 17--24\%에 그치는 반면, 직접 구현한 FP32 register-tiled 커널은 cuBLAS FP32 성능의 약 59--78\%에 도달한다. 즉 Tensor Core를 쓰면 무조건 빨라진다는 통념과 달리, 기본적인 WMMA 구현은 잘 튜닝된 FP32 커널의 성능에도 미치지 못하며, paper spec의 TC 성능은 벤더 수준의 최적화가 동반되어야만 실현될 수 있다는 점을 확인할 수 있다.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\linewidth]{figs/chartE1_gflops.png}
+\caption{$N$별 GFLOPS(log scale): baseline Tiled $\to$ register tiling($\sim\!7.5\times$) $\to$ double buffer $\to$ 직접 WMMA $\to$ cuBLAS FP32/TF32/FP16. 직접 구현(reg/WMMA)과 cuBLAS의 격차, 그리고 FP16 cuBLAS가 FP32 피크를 크게 상회함이 한눈에 보인다.}
+\label{fig:chartE1}
+\end{figure}
+
+\subsection{Async stream overlap (end-to-end wall)}
+
+$C\!=\!A\!\cdot\!B$의 모든 출력 행은 $B$ 전체를 필요로 하기에 $B$는 1회만 H2D하고, $A$/$C$를 row-band 단위로 비동기 복사 $\to$ 밴드 커널 $\to$ 비동기 복사로 다중 스트림에 파이프라인했다(pinned 호스트 버퍼 필수). end-to-end wall time(전송 포함)을 순차 baseline과 비교하였다.
+
+\begin{table}[H]
+\centering
+\caption{Stream overlap end-to-end wall time (ms, pinned). 결과는 본문 Tiled와 bit 단위 일치(rel err $=0$).}
+\label{tab:stream}
+\small
+\setlength{\tabcolsep}{8pt}
+\begin{tabular}{rrrrr}
+\toprule
+$N$ & 순차 (1-stream) & 2-stream & 4-stream & 최고 speedup \\
+\midrule
+2048 & 12.09 & \textbf{10.20} & 10.22 & $1.19\times$ \\
+4096 & 85.13 & 80.79 & \textbf{80.62} & $1.06\times$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+2-stream 방식은 $N\!=\!2048$에서 wall time을 약 16\% 단축시킨다. 이는 전송이 순차 실행 시간의 상당 부분을 차지하므로 연산과 효과적으로 중첩되기 때문이다. 반면, $N\!=\!4096$에서는 단축 효과가 약 6\%에 그친다. $N$이 커지면 compute-bound 영역에 속하게 되어 전송이 전체 시간에서 차지하는 비중이 낮아지기 때문이다. 4-stream은 2-stream 대비 추가적인 이득이 거의 없는데, 이는 본 워크로드에서 2개의 스트림만으로도 전송 대역폭의 한계치에 이미 도달했음을 보여준다. 즉, stream overlap은 전송 비중이 큰 영역에서만 효과적이다.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\linewidth]{figs/chartE3_stream_overlap.png}
+\caption{순차 vs 2/4-stream end-to-end wall time. $N\!=\!2048$에서 중첩 효과(16\%)가 $N\!=\!4096$(6\%)보다 큼 — compute-bound 영역일수록 이득이 작다.}
+\label{fig:chartE3}
+\end{figure}
+
+\section{Conclusion \& Limitations}
+
+\subsection{Conclusion}
+
+본 환경의 GPU 는 $N$ 이 약 32--64 구간에서 Serial을 앞지르기 시작했으며, 이는 커널 시간과 end-to-end 시간 모두에서 동일하게 나타났다. 가속의 폭은 문제 크기가 커질수록 벌어져 $N\!=\!3072$ 에서는 Naive가 Serial보다 약 \textbf{4660$\times$} 빨랐다. 반면, Tiled와 Naive 사이의 격차는 크지 않았다. $N\!=\!1024$ 부근에서 Tiled가 $1.21\times$ 앞선 것이 가장 두드러진 차이였을 뿐, 나머지 영역에서는 대체로 $1.0\times$ 수준에 머물렀다. 이는 Ampere의 넉넉한 L1/L2 캐시가 Naive의 유효 산술 강도를 끌어올려 측정점이 Roofline의 위쪽에 자리잡게 만들었기 때문이다.
+
+성능을 가른 가장 결정적인 요인은 메모리 접근의 coalescing 이었다. 행과 열의 접근 순서를 뒤바꾸는 것만으로도 커널 시간이 1.29 ms에서 4.40 ms로 $3.4\times$ 느려진 반면, bank conflict 제거나 \texttt{\_\_restrict\_\_}, 루프 unroll 이 가져온 변화는 1\% 안팎에 그쳤다. launch 구성에서는 Naive의 경우 워프에 정렬된 행을 갖는 $32\times8$, $32\times16$, $64\times4$ 가, Tiled의 경우 점유율 100\% 와 워프 정합을 함께 만족하는 TILE=16이 가장 좋은 결과를 냈다. pinned 메모리는 H2D/D2H 전송을 약 $1.5$--$1.9\times$ 빠르게 하여, 작은 $N$ 에서의 end-to-end crossover 지점을 다소 앞당겼다.
+
+\subsection{Limitation}
+
+본 과제를 수행할 때, 몇 가지 강력한 가정을 설정하고 진행하여, 결과도 특정 조건에 맞춰 해석할 필요가 있다. 우선, speedup 표는 H2D/D2H 전송을 제외한 커널 시간만을 기준으로 한 값이다. 또한, FP32 의 누적 순서 차이로 인해 GPU 와 CPU 의 결과는 비트 단위로 일치하지 않기에, 허용 오차 $\varepsilon$을 $N$ 의 1차 함수로 스케일하여 보수적으로 설정하였고, FP64 reference와 비교하여 누적 오차가 대략 $O(N)\varepsilon_{\text{mach}}$ 수준에 머무름을 확인하였다. 측정이 단일 GPU와 단일 머신에서 이루어진 만큼, 캐시 용량과 스케줄러 정책이 다른 GPU 나 CUDA 버전에서는 Tiled 의 상대적 우위가 달라질 수 있다.
+
+\section*{Acknowledgement}
+본 과제의 코드 구현 및 보고서 초안 기반 전문 작성에는 \href{https://claude.ai/}{\seqsplit{Claude-4.7-Opus-(max)} 및 \seqsplit{Claude-4.8-Opus-(max)}} 모델을 활용하였습니다. 단, 코드 설계, 최적화 전략, 측정 방법론 등의 설계는 모두 직접 진행하였습니다. 또한, 보고서의 outline 및 초안 작성, 그리고 언어모델이 작성한 전문에 대한 logical restructuring 및 final touch는 \href{https://cursor.com/help/ai-features/tab}{\seqsplit{Cursor}}의 인라인 자동완성 기능만을 제한적으로 활용하여 진행하였습니다. 본 보고서의 모든 결과물과 최종 내용은 전적으로 작성자의 검토와 수정을 거쳐 완성되었음을 명확하게 밝힙니다.
+
+
+%==========================================================
+\renewcommand{\refname}{References}
+\begin{thebibliography}{9}
+\bibitem{nvidia-ampere-ga102}
+NVIDIA Corporation, \emph{NVIDIA Ampere GA102 GPU Architecture Whitepaper}, 2020.
+
+\bibitem{cuda-prog-guide}
+NVIDIA Corporation, \emph{CUDA C++ Programming Guide}, v13.2 — Compute Capabilities 8.x, Occupancy Calculator API.
+
+\bibitem{cuda-best-practices}
+NVIDIA Corporation, \emph{CUDA C++ Best Practices Guide}, v13.2 — Coalesced Global Memory Access, Pinned Memory, Occupancy.
+
+\bibitem{rtx3080-spec}
+NVIDIA Corporation, \emph{NVIDIA GeForce RTX 3080 Specifications}, NVIDIA product documentation, 2020.
+
+\bibitem{volkov-occupancy}
+V. Volkov, \emph{Better Performance at Lower Occupancy}, GPU Technology Conference (GTC), 2010.
+
+\bibitem{cublas-doc}
+NVIDIA Corporation, \emph{cuBLAS Library User Guide}, v13.2 — \texttt{cublasGemmEx}, Compute Types (\texttt{CUBLAS\_COMPUTE\_32F\_FAST\_TF32}).
+\end{thebibliography}
+
+\end{document}

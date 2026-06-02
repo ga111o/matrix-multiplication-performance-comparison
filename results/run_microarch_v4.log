@@ -1,0 +1,77 @@
+=== Device 0: NVIDIA GeForce RTX 3080, CC 8.6, 9.6 GB, 68 SMs ===
+
+=== Precomputing references (baseline tiled FP32, FP64 for N<=2048) ===
+  [ref N=1000 ] baseline tiled + FP64 reference ready
+  [ref N=1024 ] baseline tiled + FP64 reference ready
+  [ref N=2048 ] baseline tiled + FP64 reference ready
+  [ref N=4096 ] baseline tiled ready (FP64 skipped; cross-check vs FP32 tiled)
+
+=== Phase J: FP32 register tiling + double buffering ===
+
+-- N = 1024 --
+  [baseline_tiled16    ] N=1024  mean=   1.2923 ms  GFLOPS=  1661.71  rel_err=1.275e-06 (tol 1.0e-04) PASS 
+  [reg_tiled_64x64_4x4 ] N=1024  mean=   0.1859 ms  GFLOPS= 11553.36  rel_err=1.275e-06 (tol 1.0e-04) PASS 
+  [reg_tiled_128x128_8x8] N=1024  mean=   0.2038 ms  GFLOPS= 10537.46  rel_err=1.275e-06 (tol 1.0e-04) PASS 
+  [reg_tiled_db_64x64  ] N=1024  mean=   0.2258 ms  GFLOPS=  9509.14  rel_err=1.275e-06 (tol 1.0e-04) PASS 
+
+-- N = 2048 --
+  [baseline_tiled16    ] N=2048  mean=   9.4969 ms  GFLOPS=  1809.00  rel_err=1.877e-06 (tol 2.0e-04) PASS 
+  [reg_tiled_64x64_4x4 ] N=2048  mean=   1.2909 ms  GFLOPS= 13308.42  rel_err=1.877e-06 (tol 2.0e-04) PASS 
+  [reg_tiled_128x128_8x8] N=2048  mean=   1.2292 ms  GFLOPS= 13977.01  rel_err=1.877e-06 (tol 2.0e-04) PASS 
+  [reg_tiled_db_64x64  ] N=2048  mean=   1.7285 ms  GFLOPS=  9939.09  rel_err=1.877e-06 (tol 2.0e-04) PASS 
+
+-- N = 4096 --
+  [baseline_tiled16    ] N=4096  mean=  77.2526 ms  GFLOPS=  1779.08  rel_err=0.000e+00 (tol 4.1e-04) PASS 
+  [reg_tiled_64x64_4x4 ] N=4096  mean=  11.3683 ms  GFLOPS= 12089.72  rel_err=0.000e+00 (tol 4.1e-04) PASS 
+  [reg_tiled_128x128_8x8] N=4096  mean=  10.2521 ms  GFLOPS= 13405.87  rel_err=0.000e+00 (tol 4.1e-04) PASS 
+  [reg_tiled_db_64x64  ] N=4096  mean=  14.5519 ms  GFLOPS=  9444.74  rel_err=0.000e+00 (tol 4.1e-04) PASS 
+
+=== Phase K: Tensor Core TF32 / FP16 (expected precision loss) ===
+
+-- N = 1024 --
+  [wmma_tf32           ] N=1024  mean=   0.4335 ms  GFLOPS=  4954.29  rel_err=2.527e-04 (tol 4.0e-03) PASS (expected precision loss)
+  [wmma_fp16           ] N=1024  mean=   0.3002 ms  GFLOPS=  7154.39  rel_err=2.534e-04 (tol 2.0e-02) PASS (expected precision loss)
+
+-- N = 2048 --
+  [wmma_tf32           ] N=2048  mean=   2.7686 ms  GFLOPS=  6205.28  rel_err=2.824e-04 (tol 4.0e-03) PASS (expected precision loss)
+  [wmma_fp16           ] N=2048  mean=   2.0650 ms  GFLOPS=  8319.68  rel_err=2.840e-04 (tol 2.0e-02) PASS (expected precision loss)
+
+-- N = 4096 --
+  [wmma_tf32           ] N=4096  mean=  20.5640 ms  GFLOPS=  6683.48  rel_err=2.712e-04 (tol 4.0e-03) PASS (expected precision loss)
+  [wmma_fp16           ] N=4096  mean=  13.9927 ms  GFLOPS=  9822.17  rel_err=2.687e-04 (tol 2.0e-02) PASS (expected precision loss)
+
+-- N = 1000 (boundary, padded) --
+  [wmma_tf32           ] N=1000  mean=   0.4173 ms  GFLOPS=  4792.91  rel_err=2.415e-04 (tol 4.0e-03) PASS (expected precision loss)
+  [wmma_fp16           ] N=1000  mean=   0.2862 ms  GFLOPS=  6988.63  rel_err=2.414e-04 (tol 2.0e-02) PASS (expected precision loss)
+
+=== Phase L: cuBLAS FP32 / TF32 / FP16 ceiling ===
+
+-- N = 1024 --
+  [cublas_fp32         ] N=1024  mean=   0.1324 ms  GFLOPS= 16213.79  rel_err=7.798e-07 (tol 1.0e-04) PASS 
+  [cublas_tf32         ] N=1024  mean=   0.0784 ms  GFLOPS= 27380.20  rel_err=2.527e-04 (tol 4.0e-03) PASS (expected precision loss)
+  [cublas_fp16         ] N=1024  mean=   0.0638 ms  GFLOPS= 33682.43  rel_err=2.532e-04 (tol 2.0e-02) PASS (expected precision loss)
+
+-- N = 2048 --
+  [cublas_fp32         ] N=2048  mean=   0.7293 ms  GFLOPS= 23556.27  rel_err=1.877e-06 (tol 2.0e-04) PASS 
+  [cublas_tf32         ] N=2048  mean=   0.5665 ms  GFLOPS= 30324.32  rel_err=2.824e-04 (tol 4.0e-03) PASS (expected precision loss)
+  [cublas_fp16         ] N=2048  mean=   0.3287 ms  GFLOPS= 52271.58  rel_err=2.840e-04 (tol 2.0e-02) PASS (expected precision loss)
+
+-- N = 4096 --
+  [cublas_fp32         ] N=4096  mean=   6.3161 ms  GFLOPS= 21760.07  rel_err=0.000e+00 (tol 4.1e-04) PASS 
+  [cublas_tf32         ] N=4096  mean=   4.8012 ms  GFLOPS= 28626.11  rel_err=2.712e-04 (tol 4.0e-03) PASS (expected precision loss)
+  [cublas_fp16         ] N=4096  mean=   2.4481 ms  GFLOPS= 56140.50  rel_err=2.687e-04 (tol 2.0e-02) PASS (expected precision loss)
+
+=== Phase M: async stream overlap (end-to-end wall time, pinned host) ===
+
+-- N = 2048 --
+  [stream_seq          ] N=2048  mean=  11.6419 ms  GFLOPS=  1475.69  rel_err=0.000e+00 (tol 2.0e-04) PASS (end-to-end wall)
+  [stream_2s           ] N=2048  mean=  10.3456 ms  GFLOPS=  1660.59  rel_err=0.000e+00 (tol 2.0e-04) PASS (end-to-end wall)
+  [stream_4s           ] N=2048  mean=  10.2115 ms  GFLOPS=  1682.40  rel_err=0.000e+00 (tol 2.0e-04) PASS (end-to-end wall)
+
+-- N = 4096 --
+  [stream_seq          ] N=4096  mean=  85.0735 ms  GFLOPS=  1615.53  rel_err=0.000e+00 (tol 4.1e-04) PASS (end-to-end wall)
+  [stream_2s           ] N=4096  mean=  80.6151 ms  GFLOPS=  1704.88  rel_err=0.000e+00 (tol 4.1e-04) PASS (end-to-end wall)
+  [stream_4s           ] N=4096  mean=  80.6002 ms  GFLOPS=  1705.19  rel_err=0.000e+00 (tol 4.1e-04) PASS (end-to-end wall)
+
+All micro-arch experiments finished. Results saved to results/results_microarch.csv
+MICROARCH_DONE rc=0
